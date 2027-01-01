@@ -1,15 +1,10 @@
 # Easy Audio — Voice Studio
 
-A native Windows desktop app (renamed from Easy Effects for Windows) that reproduces the Easy Effects input
-chain you use on Linux:
+A native Windows desktop app (WPF / .NET 8) that gives you a low-latency microphone chain
+(RNNoise → Pitch → Compressor) plus a virtual audio mixer with per-app "Route through mic" routing.
 
-```
-Microphone (PD200X) ──► RNNoise ──► Pitch (SoundTouch) ──► Compressor ──► Virtual microphone
-                      noise reduction   pitch shift        dynamics      (SteelSeries Sonar / VB-Cable)
-```
-
-It captures your real microphone with WASAPI, runs the same DSP Easy Effects uses, and renders the
-result into a virtual microphone endpoint that Discord, games and other apps can record from.
+- **New here?** Follow [TUTORIAL.md](TUTORIAL.md) — from zero to a working mic chain.
+- **System / build requirements?** See [REQUIREMENTS.md](REQUIREMENTS.md).
 
 ## Screenshots (live window capture)
 
@@ -17,339 +12,285 @@ result into a virtual microphone endpoint that Discord, games and other apps can
 |---|---|
 | ![Studio tab](docs/screenshots/main.png) | ![App Mixer tab](docs/screenshots/mixer.png) |
 
-Captured from the running `EasyAudio.exe` window: RNNoise → Pitch → Compressor chain active, output `Stream mix (VB-Audio Virtual Cable)`, `Personal mix` headphone monitor at 100 %, and the App Mixer showing Spotify routed through the mic alongside VRChat, Discord and OpenCode.
+Captured from the running `EasyAudio.exe` window: RNNoise → Pitch → Compressor chain active, output
+`Stream mix (VB-Audio Virtual Cable)`, `Personal mix` headphone monitor at 100 %, and the App Mixer
+showing Spotify routed through the mic alongside VRChat, Discord and OpenCode.
 
 ---
 
-## Quick start
+## Quick start (TL;DR)
 
-1. **Run `dist\EasyAudio.exe`** (double-click; app icon = the winged character under the moon). No console,
-   no CLI — a single starry-sky window opens with the artwork behind frosted cards.
-2. **Pick your devices** at the top (they are auto-selected from `config.json`):
-   - **Microphone** — defaults to `Microphone (PD200X Podcast Microphone)`.
-   - **Virtual microphone output** — defaults to **`nigga headphones (VB-Audio Virtual Cable)`**, this app's
-     own dedicated playback endpoint (created by `tools/setup-own-audio-device.ps1`, see below). The hint under
-     the dropdown reads “apps record from **‘nigga microphone’**”.
-3. **Set your pitch** on the Pitch Shift card (Semitones / Cents / Octaves — whatever value you use in
-   Easy Effects). Everything else already defaults to Easy Effects' own defaults.
-4. **Press “Start microphone”** in the top-right corner. The status pill turns green (**Running**) and the
-   button becomes red (**Stop microphone**).
-5. **In Discord / games / VRChat**: select **`nigga microphone (VB-Audio Virtual Cable)`** as the microphone
-   input. It is the capture side of the app's own VB-Cable pair, independent of SteelSeries Sonar — so there
-   is no Sonar double-mic conflict and no amber warning when using it.
-   *(If you deliberately pick `SteelSeries Sonar - Microphone` as the output instead, the amber banner
-   reappears because Sonar feeds its own mic into that device: disable Sonar's Mic input or pick a silent
-   input device such as `Microphone (Steam Streaming Microphone)` in Sonar → Mic.)*
-6. **Talk and watch** — the LIVE LEVELS card shows input/output levels, voice activity and buffer health;
-   the Compressor card shows live gain reduction.
+1. **Check requirements:** Windows 11 x64 (or Windows 10 build 20348+), .NET 8 Desktop Runtime (x64),
+   x64 CPU with AVX2, microphone at **48 kHz / 32-bit float** — see [REQUIREMENTS.md](REQUIREMENTS.md).
+2. **Create the virtual devices** (elevated PowerShell in the repo root):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools\setup-own-audio-device.ps1 -Target VBCable
+   powershell -ExecutionPolicy Bypass -File tools\setup-own-audio-device.ps1 -Target TwoBus
+   ```
+   This installs the bundled VB-Cable driver (if missing) and renames its endpoints to
+   **`Stream mix`** (playback), **`nigga mic`** (recording) and **`Nigga X`** (spare playback).
+3. **Run `dist\EasyAudio.exe`**, pick your microphone and `Stream mix (VB-Audio Virtual Cable)` as the
+   output, choose a preset, click **Start microphone**. Optionally enable **Personal mix** for your
+   headphones.
+4. **In Discord / VRChat / games / OBS**, select **`nigga mic (VB-Audio Virtual Cable)`** as the microphone.
+5. **App Mixer tab:** click **Route through mic** on an app (e.g. Spotify) to mix that app's audio into
+   `Stream mix` — everyone hears your processed mic plus the app, while the app keeps playing for you.
 
-### GUI behaviour
-
-- **Everything applies live while running.** Drag any slider or flip any switch — parameters update the
-  audio chain immediately without restarting. Enabling/disabling an effect rebuilds the chain on the fly.
-- **Changing a device while running** restarts capture/render automatically; errors appear in a red banner.
-- **Settings save automatically** (500 ms after the last change, and on exit) to the `config.json` next to
-  the executable (or the config path given with `--config <path>`). Comments in a hand-edited file are not
-  preserved once the app saves.
-- **Warning banner** appears at start-up when another process (e.g. `SteelSeries Sonar (pid 19932)`) already
-  has an active render session on the chosen virtual microphone. “Dismiss” hides it until the next start.
-- **Custom window chrome** (drag the header to move, double-click to maximize, resize from edges) with a
-  dark theme, effect cards, custom sliders/toggles/dropdowns and live meters.
-- **Pitch → Advanced settings** expands quick-seek, anti-alias, sequence, seek-window and overlap controls.
-- **Monitor** (in the Live Levels card) — plays the processed microphone into a real playback device
-  (headphones/speakers, virtual cables excluded) with its own on/off switch and volume slider, so you can hear
-  exactly what the game receives without changing the virtual microphone output. Monitoring volume does not
-  affect the virtual mic. If the monitor device cannot be opened a red banner explains why while processing
-  keeps running.
-- **Output validation** — if a normal speaker/headphone endpoint is selected as Virtual Microphone Output,
-  the hint turns amber and an amber banner explains that games cannot record from it (use `nigga headphones`
-  for the game and Monitor to listen).
-- **Auto-start** — `"autoStart": true` in `config.json` starts processing as soon as the window opens.
-- **Presets** (top-right selector, stored in `config.json` as `"preset"`):
-  - **Easy Effects** (`easy`) — the original chain: RNNoise wet 0 dB, Pitch enabled (0 st, auto-bypassed at zero
-    shift), Compressor −12 dB / 4:1 / 20 ms / 100 ms / 6 dB knee / 0 dB makeup.
-  - **Natural Voice** (`natural`) — alternative for when the full denoise feels too processed: RNNoise blended
-    50/50 (wet −6 dB), Pitch off, softer Compressor −18 dB / 3:1 / 10 ms / 80 ms / 8 dB knee / +4 dB makeup.
-  Clicking a preset rewrites the effect cards immediately (live if running); tweaking sliders afterwards keeps
-  your edits until you click a preset again. Device and monitor settings are never touched by presets.
-- **Per-app audio rerouting** — each App Mixer row has its own **PLAYBACK DEVICE** dropdown. Choosing a device
-  calls the Windows audio policy service (`Windows.Media.Internal.AudioPolicyConfig` → `SetPersistedDefaultAudioEndpoint`,
-  the same mechanism as Windows Volume Mixer) for that app's process id(s), so that app's audio is rerouted to
-  the chosen device. Windows applies the persisted route when the app opens its next audio stream (many apps
-  move immediately). Errors (e.g. the app has no active stream — Windows returns `E_INVALIDARG`/PROCESS_NO_AUDIO)
-  are reported in the red banner and the dropdown snaps back.
-- **Low-latency audio path** — event-driven WASAPI capture (10 ms buffer), 20 ms output latency, RNNoise's
-  10 ms framing and **zero-latency Pitch bypass when the effective shift is 0** (SoundTouch's ~80–150 ms
-  buffering is skipped entirely). Typical processed-mic latency is ~40–55 ms instead of ~150–250 ms. Start-up
-  enumerates render endpoints once (shared between virtual output and monitor) and the button paints
-  “Starting…” immediately before the WASAPI setup runs.
-- **Lighter footprint** — ReadyToRun-published build (faster start, less JIT), `System.GC.ConserveMemory=5`,
-  UI polling drops from 20 Hz to 2 Hz when the window is minimised, App Mixer scans only while its tab is open.
-- **App Mixer tab** — manages individual applications playing audio on this PC. Every active app appears
-  automatically (grouped per app + playback device, refreshed every 2 s) with:
-  - app badge + friendly name, and the playback device it is currently sending to,
-  - a live mini peak meter,
-  - a mute button (speaker icon toggles),
-  - a 0–100 % volume slider.
-  Changes apply instantly to the app's live WASAPI session. “Refresh” rescans immediately;
-  “Open Windows Volume Mixer” opens `ms-settings:apps-volume`, where Windows lets you change which playback
-  device each app uses. System/helper sessions (`audiodg`, this app itself) are hidden.
-  The tab switch itself is instant: switching never blocks — the session scan runs incrementally (one render
-  endpoint per dispatcher slice, yielding in between, coalescing overlapping refresh requests), so rows appear
-  progressively while the window stays responsive and existing rows remain usable from cache.
-
-### Command-line (optional)
-
-```
-EasyEffectsWin.exe [--config <path>]
-```
-
-Everything else is done in the window. `--seconds`/`list`/`probe`/`selftest` from the earlier CLI build are
-gone.
+The full walkthrough, verification checklist and troubleshooting are in [TUTORIAL.md](TUTORIAL.md).
 
 ---
 
-## What actually reaches the game (signal flow)
+## How it works
+
+### 2-bus virtual cable layout
 
 ```
-PD200X microphone (recording device)
-        │  WASAPI capture by EasyEffectsWin
+Microphone (48 kHz, 32-bit float)
+        │  WASAPI capture (shared mode)
         ▼
-RNNoise → Pitch → Compressor  (Easy Effects chain)
-        │  WASAPI playback by EasyEffectsWin
+  RNNoise ──► Pitch (SoundTouch) ──► Compressor
+        │
         ▼
-Virtual Microphone Output render endpoint      "nigga headphones (VB-Audio Virtual Cable)"
-        │  the VB-Cable driver loops playback back to recording
+Stream mix (VB-Audio Virtual Cable, playback)  ◄── apps with "Route through mic"
+        │                                           (WASAPI process loopback)
+        │  VB-Cable driver loops playback → recording
         ▼
-Recording endpoint                             "nigga microphone (VB-Audio Virtual Cable)"
-        │                                      ^ the game selects this as its MICROPHONE
-        ▼
-Game / VRChat / Discord  ← this is the final output of the app; nothing else is sent to the game
+nigga mic (VB-Audio Virtual Cable, recording)  ──► Discord / VRChat / games / OBS
+
+Personal mix monitor ──► your headphones (processed mic only; does not change Stream mix)
 ```
 
-- The game records the **recording side** of the virtual device named in the Virtual Microphone Output hint
-  (`nigga microphone` for the default own-device setup; also works with `SteelSeries Sonar - Microphone` or
-  `CABLE Output` if you point the output elsewhere).
-- The App Mixer handles **playback** apps (what you hear / what apps play); it does not route other apps'
-  audio into the game. That stays with SteelSeries Sonar / Windows Volume Mixer if wanted.
-- The `--screenshot [--screenshot-running|--screenshot-mixer]` development flags render the GUI off-screen
-  to a PNG and exit (used to produce the screenshots above).
+| Endpoint | Direction | Purpose |
+|---|---|---|
+| `Stream mix (VB-Audio Virtual Cable)` | Playback | Everything the app sends: processed mic + routed apps. **This is what everyone hears.** |
+| `nigga mic (VB-Audio Virtual Cable)` | Recording | What games and streams record. Hint under the output dropdown: *"apps record from 'nigga mic'"*. |
+| `Nigga X (VB-Audio Virtual Cable)` | Playback | Renamed spare VB-Cable input (`CABLE In 16ch`); unused by default. |
 
----
+The engine is fixed at **48 kHz / stereo float** (`SampleRate = 48000`, `Channels = 2`). Capture format
+(48 kHz, 32-bit float) and render/monitor formats (48 kHz, 2 channels) are validated; mismatches show an
+explanatory banner instead of silently misbehaving.
 
-## Giving the app its own audio device (custom endpoint names)
+### Effect chain
 
-**Status on this PC: done.** VB-Cable (pack 46) is installed, its playback endpoint is now
-`nigga headphones (VB-Audio Virtual Cable)` and its recording endpoint is `nigga microphone (VB-Audio Virtual
-Cable)`. `config.json` already targets `nigga headphones`; no reboot was required. The names survived an
-AudioEndpointBuilder restart (verified).
+| Card | Implementation | Notes |
+|---|---|---|
+| **Noise Suppression** | RNNoise v0.2 (`rnnoise.dll`, AVX2 build), 480-frame / 10 ms frames, wet/dry mix, optional VAD gating with threshold + release | Ported 1:1 from Easy Effects' `rnnoise` effect defaults: wet 0 dB, VAD off, threshold 50 %, release 20 ms |
+| **Pitch Shift** | SoundTouch 2.3.3 (`SoundTouchDLL_x64.dll`): semitones + cents + octaves, clamped ±12 semitones, with advanced settings (quick-seek, anti-alias, sequence 40 ms, seek 15 ms, overlap 8 ms) | **Zero-shift bypass:** when the effective shift is 0, SoundTouch is skipped entirely — zero added buffering/latency |
+| **Compressor** | Stereo-linked feed-forward peak compressor with soft knee (threshold, ratio, attack, release, knee, makeup, wet/dry mix, input/output gain) | Live gain-reduction meter on the card. Defaults: −12 dB / 4:1 / 20 ms / 100 ms / 6 dB knee / 0 dB makeup |
 
-Windows audio devices come from drivers; user-mode code cannot invent one. The practical way to give this app
-a dedicated pair is to use **VB-Audio Virtual Cable** (free, signed driver) and rename its two endpoints. Both
-steps are automated in `tools/setup-own-audio-device.ps1` (must run elevated):
+- Every slider, switch and preset applies **live** while running; enabling/disabling a card rebuilds the
+  chain on the fly.
+- **Presets** (top-right) rewrite effect cards only — devices and monitor settings are never touched:
+  - **Easy Effects** (`easy`) — RNNoise wet 0 dB, Pitch on (0 st, bypassed), Compressor −12 dB / 4:1 /
+    20 ms / 100 ms / 6 dB knee / 0 dB makeup.
+  - **Natural Voice** (`natural`) — RNNoise 50/50 blend (wet −6 dB), Pitch off, Compressor −18 dB / 3:1 /
+    10 ms / 80 ms / 8 dB knee / +4 dB makeup.
+- **Personal mix** (Live Levels card) — independent headphone monitor output with on/off switch, device
+  picker (physical playback devices only) and 0–100 % volume. It plays the processed mic; it does not
+  affect what goes into `Stream mix`/`nigga mic`.
 
-```powershell
-# Option 1 (recommended): own independent VB-Cable pair, renamed to:
-#   playback endpoint  "CABLE Input"  -> "nigga headphones"
-#   recording endpoint "CABLE Output" -> "nigga microphone"
-# First run installs the bundled VB-Cable driver silently (reboot needed); re-run after reboot to rename.
-powershell -ExecutionPolicy Bypass -File tools\setup-own-audio-device.ps1 -Target VBCable
+### App Mixer and "Route through mic"
 
-# Option 2 (no install): rename Sonar's existing virtual mic pair instead
-#   render side  "SteelSeries Sonar - Microphone" -> "nigga headphones"
-#   capture side "SteelSeries Sonar - Microphone" -> "nigga microphone"
-powershell -ExecutionPolicy Bypass -File tools\setup-own-audio-device.ps1 -Target RenameSonar
-```
+The **App Mixer** tab lists every application playing audio (one row per app, even when it plays on
+several devices; refreshed every 2 s while the tab is visible or an app is routed). Each row has:
 
-After renaming, pick `nigga headphones` as the **Virtual Microphone Output** in Studio (the hint reads
-“apps record from ‘nigga microphone’”) and select `nigga microphone` as the microphone in the game/Discord.
-The VB-Cable pair is independent from SteelSeries Sonar, so the Sonar double-mic warning disappears.
-The bundled installer lives in `tools/vbcable/pack46/` (`VBCABLE_Driver_Pack46.zip`, 1.3 MB, from vb-audio.com).
-A custom kernel-mode virtual audio driver would require the WDK, driver signing / test-signing and is not bundled.
+- a live mini peak meter, mute toggle and 0–100 % volume slider (applied instantly to the app's live
+  WASAPI sessions),
+- a **Route through mic** button.
 
-Implementation notes for the script:
+Clicking **Route through mic**:
 
-- Pack 46 exposes the playback side as `Speakers (VB-Audio Virtual Cable)` before the driver's first service
-  restart and as `CABLE Input (VB-Audio Virtual Cable)` afterwards (plus an extra `CABLE In 16ch` endpoint that
-  is left untouched); the recording side is `CABLE Output (VB-Audio Virtual Cable)`. The script matches all of
-  those names, installs silently (`VBCABLE_Setup_x64.exe -i -HiddenInstall`), and waits for the endpoints to
-  appear so no reboot is usually needed.
-- On Windows 11 24H2 the authoritative endpoint store is `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\
-  MMDevices\Audio\<flow>\{guid}` and its `Properties` subkey, whose ACLs block writes even for administrators.
-  The script therefore starts a one-shot scheduled task as `NT AUTHORITY\SYSTEM`
-  (`EasyEffectsWin-AudioRenameWorker`) which takes ownership (`SeTakeOwnershipPrivilege` / `SeRestorePrivilege`),
-  grants full control, writes the friendly-name properties (`{a45c254e-...},2`, `{a45c254e-...},14`,
-  `{b3f8fa53-...},6`) plus `FriendlyName` and mirrors them into `Enum\SWD\MMDEVAPI`, then restarts
-  `AudioEndpointBuilder`. A one-time logon task (`EasyEffectsWin-RenameVBCable`) is only registered when a reboot
-  really is required; both tasks clean themselves up.
-- Logs: `tools/setup-own-audio-device.log` (orchestrator) and `tools/setup-own-audio-device.worker.log` (SYSTEM
-  worker).
+1. Taps that app's audio with **WASAPI process loopback** (`ActivateAudioInterfaceAsync`,
+   `VAD\Process_Loopback`, include-process-tree mode) and mixes it into `Stream mix` on top of your
+   processed mic, while the app keeps playing normally for you.
+2. Turns the button green (**Routed through mic ✓**) and shows *"Routed through mic — mixed into Stream mix
+   (nigga mic)"*. Click again to unroute.
+3. Persists the app name in `config.json` → `"routedApps"`; on later runs, routed apps are re-tapped
+   automatically as soon as their processes are found.
 
----
+Special case — **apps playing to a silent virtual endpoint** (SteelSeries Sonar, VB-Cable, Steam
+Streaming): those drivers' APOs swallow the audio before loopback can see it. Easy Audio then moves the
+app's persisted output to your audible headphones/speakers using the Windows per-app routing API
+(`Windows.Media.Internal.AudioPolicyConfig → SetPersistedDefaultAudioEndpoint`). **Spotify** is restarted
+once automatically so its live stream reopens on the headphones (a banner asks you to press Play if it
+came back paused); for any other app a banner asks you to restart the app or start its next track.
 
-## How it maps to Easy Effects
+Notes:
+
+- The microphone must be running before an app can be routed (otherwise: *"Start the microphone first"*).
+- Exclusive-mode apps and DRM-protected processes are not listed and cannot be tapped.
+- System/helper sessions (`audiodg`, Easy Audio itself) are hidden.
+- `Refresh` rescans immediately; `Open Windows Volume Mixer` opens `ms-settings:apps-volume`.
+- `Route through mic` is **not** Windows' persisted device routing (except for the virtual-endpoint rescue
+  above); it is a live tap inside Easy Audio.
+
+### Low-latency path
+
+- Event-driven WASAPI capture (default `captureBufferMs` 10), 20 ms output latency
+  (`outputLatencyMs` 20), RNNoise's 10 ms framing, and zero-latency Pitch bypass at zero shift.
+- Typical processed-mic latency is ≈**40–55 ms**; actively shifting pitch adds ≈80–150 ms of SoundTouch
+  buffering.
+- ReadyToRun-published build, `System.GC.ConserveMemory=5`, App Mixer scanning every 2 s only while its
+  tab is open or while an app is routed.
+
+### How it maps to Easy Effects
 
 Reference: upstream `wwmm/easyeffects` (GPL-3.0), v8.4.0.
 
 | Effect | Easy Effects source | Implementation here |
 |---|---|---|
-| Noise reduction | `src/rnnoise.{hpp,cpp}` — `librnnoise`, 480-sample frames @ 48 kHz per channel, `× (SHRT_MAX+1)` scaling, optional VAD gate with release frames, wet/dry mix, zero-fill latency handling | Ported 1:1 in `Dsp/RnNoiseEffect.cs` against a native `rnnoise.dll` built from Xiph RNNoise v0.2 + its standard model |
-| Pitch | `src/pitch.cpp` — SoundTouch stereo, `setPitchSemiTones(clamp(semitones + octaves*12 + cents/100, -12, 12))`, quick seek, anti-alias, sequence/seek/overlap lengths, tempo/rate difference, dry/wet mix, FIFO zero-fill latency handling | Ported in `Dsp/SoundTouchPitchEffect.cs` using the official SoundTouch 2.3.3 x64 DLL |
-| Compressor | `src/compressor.cpp` hosts LSP `sc_compressor_stereo`; defaults from `easyeffects_db_compressor.kcfg` | Stereo-linked feed-forward peak compressor in `Dsp/CompressorEffect.cs` with the same primary controls (threshold, ratio, attack, release, knee, makeup, mix, input/output gain) |
+| Noise reduction | `src/rnnoise.{hpp,cpp}` — `librnnoise`, 480-sample frames @ 48 kHz, wet/dry mix, VAD gate | `Dsp/RnNoiseEffect.cs` + native `rnnoise.dll` built from Xiph RNNoise v0.2 |
+| Pitch | `src/pitch.cpp` — SoundTouch stereo, pitch clamped ±12 st, quick seek, anti-alias, sequence/seek/overlap | `Dsp/SoundTouchPitchEffect.cs` + official SoundTouch 2.3.3 x64 DLL |
+| Compressor | `src/compressor.cpp` hosts LSP `sc_compressor_stereo` | `Dsp/CompressorEffect.cs` — stereo-linked feed-forward peak compressor with soft knee and the same primary controls |
 
-GUI defaults mirror Easy Effects' kcfg defaults: RNNoise wet 0 dB / VAD off / threshold 50 % / release 20 ms;
-Pitch dry −100 dB / wet 0 dB / sequence 40 ms / seek 15 ms / overlap 8 ms / quick seek & anti-alias off;
-Compressor threshold −12 dB / ratio 4:1 / attack 20 ms / release 100 ms / knee 6 dB / makeup 0 dB / full wet.
-
-Per-effect `inputGainDb` / `outputGainDb` and compressor `mix` exist in `config.json` (not exposed as sliders
-in the GUI). Chain order is the order of entries in `"effects"`; disable with `"enabled": false` or the card
-switch.
-
-**Latency:** RNNoise framing adds 10 ms. Pitch (SoundTouch) buffers roughly 80–150 ms even at 0 semitones;
-turn the Pitch card off if you want the lowest latency and no pitch shift. Total end-to-end path includes the
-20 ms capture buffer + 40 ms WASAPI output hint.
+GUI defaults mirror Easy Effects' kcfg defaults. Per-effect `inputGainDb` / `outputGainDb` and compressor
+`mix` exist in `config.json` (not exposed as sliders). Chain order is the order of entries in `"effects"`;
+disable a stage with `"enabled": false` or the card switch.
 
 ---
 
-## Verified behaviour
+## Verified on the reference PC
 
-DSP checks run during development (offline synthetic signals):
+DSP checks (offline synthetic signals; Ryzen 7 8700F):
 
-- RNNoise: white-noise test signal attenuated by ~72 dB; **AVX2 build: 23.6 ms CPU per second of audio
-  (~2.36 % of one core)** vs 44.5 ms (~4.45 %) for the scalar build — measured with `tools\RnNoiseBench` on the
-  Ryzen 7 8700F in this PC (both channels, 48 kHz, 30 s of audio).
-- Pitch: 440 Hz tone → 879.8 Hz at +12 st, 220.0 Hz at −12 st.
-- Compressor: square-wave peak 0.5 (−6.02 dBFS) at threshold −18 dB / ratio 4:1 → gain reduction −8.98 dB,
-  output −15.01 dBFS as predicted by the static curve; below threshold → no gain reduction.
-- Full chain `rnnoise → pitch → compressor`: 3 s of audio processed in ~160 ms (scalar build; ~110 ms with AVX2).
+- **RNNoise:** white-noise test signal attenuated by ~72 dB; AVX2 build **23.6 ms CPU per second of audio
+  (≈2.4 % of one core)** vs 44.5 ms (≈4.5 %) for the scalar build (`tools\RnNoiseBench`).
+- **Pitch:** 440 Hz tone → 879.8 Hz at +12 st, 220.0 Hz at −12 st.
+- **Compressor:** square-wave peak 0.5 (−6.02 dBFS) at threshold −18 dB / ratio 4:1 → gain reduction
+  −8.98 dB, output −15.01 dBFS (matches the static curve); below threshold → no gain reduction.
+- **Full chain** `rnnoise → pitch → compressor`: 3 s of audio processed in ~160 ms scalar / ~110 ms AVX2.
 
-Live checks on this PC:
+Live checks:
 
-- Off-screen UI renders (screenshots above) confirm the GUI launches, populates device pickers, renders
-  sliders/toggles, starts the engine, updates live meters, shows the App Mixer rows, and (with Sonar selected)
-  shows the conflict banner.
-- Running with the own device pair shows `nigga headphones (VB-Audio Virtual Cable)` as output and the hint
-  “apps record from ‘nigga microphone’”, with no conflict banner (`tools/gui-own-device.png`).
-- Live runs: capture from `PD200X` → chain → render into the virtual mic with 0 underruns / 0 overruns after start.
-- `SteelSeries Sonar` (pid 19932) renders its own processed PD200X into `Sonar - Microphone`; the app detects
-  another active renderer on the chosen endpoint and shows the amber banner when that endpoint is selected.
+- **Loopback end-to-end:** a test tone routed via `Route through mic` (process loopback) was measured on
+  `Stream mix` and at the `nigga mic` capture side (tap RMS ≈0.021, capture RMS ≈0.021, `Stream mix` peak
+  ≈0.032) — confirming the full round trip into the recording endpoint games use.
+- **Running state:** capture `PD200X` → RNNoise → Pitch → Compressor → `Stream mix`, 0 underruns /
+  0 overruns after start; compact window with frosted cards over the starry-sky art.
+- **App Mixer:** deduplicated rows per app, live meters, Spotify routed through mic (green state) alongside
+  VRChat, Discord and OpenCode — see the screenshot above.
+- **Setup script:** VB-Cable Pack 46 installed and endpoints renamed to `Stream mix`, `nigga mic`,
+  `Nigga X`; names survived an AudioEndpointBuilder restart.
 
-## Performance / lightweight footprint
+---
 
-- **CPU (steady state):** RNNoise AVX2 ≈ 2.4 % of one core; Pitch/Compressor per-sample C# is negligible at
-  48 kHz; capture + render buffers are plain pre-allocated float arrays. Measured on this PC: RNNoise 23.6 ms per
-  second of audio; total DSP for the full chain ≈ 110 ms per second of audio including SoundTouch/compressor.
-- **When stopped or idle:** no audio threads, module-level timers only poll UI stats every 50 ms for meters;
-  App Mixer rescans sessions only while its tab is visible (every 2 s), otherwise it does nothing.
-- **Memory:** typical WPF/.NET footprint measured on this build: ~160 MB peak working set while capturing and
-  rendering (includes WPF + .NET runtime + 30 MB compiled RNNoise model data). No background services are
-  installed by the app; the only system additions are the VB-Cable driver and the renamed endpoints.
-- **Zero extra runtime dependencies:** no Qt/LSP/PipeWire runtime, only the two small native DLLs
-  (`rnnoise.dll` ≈ 5.6 MB, `SoundTouchDLL_x64.dll` ≈ 0.26 MB) + NAudio managed DLLs.
-- **Optional further savings:** turn the Pitch card off when not pitch-shifting (removes SoundTouch buffering
-  CPU/latency); reduce `statsIntervalSeconds` load by closing the window to tray isn't implemented yet.
+## Configuration
+
+`config.json` is located in this order:
+
+1. `--config <path>` (or `-c <path>`) command-line argument,
+2. `config.json` in the current working directory,
+3. `config.json` next to `EasyAudio.exe` (normal for `dist\`),
+4. `%APPDATA%\EasyEffectsWin\config.json` (created with defaults if missing).
+
+Settings are saved automatically ~500 ms after the last change and on exit. Comments in a hand-edited file
+are not preserved once the app writes it. An invalid file is backed up as `config.json.invalid.bak` and the
+app starts with defaults.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `inputDevice` | `"PD200X"` | Microphone name/needle (matched against active capture devices) |
+| `outputDevice` | `"Stream mix"` | Virtual mic render endpoint name/needle |
+| `captureBufferMs` | `10` | WASAPI capture buffer hint |
+| `outputLatencyMs` | `20` | WASAPI output latency hint |
+| `preset` | `"easy"` | Active preset id (`easy` or `natural`) |
+| `autoStart` | `false` | Start processing when the window opens |
+| `monitorEnabled` | `false` | Personal mix monitor on/off |
+| `monitorDevice` | `""` | Monitor playback device name (physical device) |
+| `monitorVolumePercent` | `70` | Monitor volume (0–100) |
+| `routedApps` | `[]` | App names to tap with `Route through mic` (e.g. `["Spotify"]`) |
+| `statsIntervalSeconds` | `5` | Stats update interval |
+| `effects` | 3 entries | Per-effect settings (`type` = `rnnoise`, `pitch`, `compressor`) |
+
+The **`dist/config.json`** shipped in the repository reflects the author's PC: input
+`Microphone (PD200X Podcast Microphone)`, output `Stream mix (VB-Audio Virtual Cable)`, monitor
+`Headphones (AWPRO H Wired Game)` at 100 %, `autoStart: true`, `routedApps: ["Spotify"]`. On different
+hardware, select your devices in the Studio tab. The root **`config.json`** is a cleaner template.
+
+Command line: `EasyAudio.exe [--config <path>]`. Development flags
+`--screenshot <png> [--screenshot-running] [--screenshot-mixer]` render the GUI to a PNG and exit.
 
 ---
 
 ## Repository layout
 
 ```
-EasyEffectsWin/
-├─ README.md
-├─ config.json                     Configuration template (with comments)
-├─ dist/                           Ready-to-run GUI build (exe, WPF + DLLs, config.json)
-├─ tools/
-│  ├─ gui-idle.png, gui-running.png, gui-mixer.png, gui-own-device.png  Off-screen UI renders (docs)
-│  ├─ inspect_sonar.py             Read-only inspection of SteelSeries Sonar's SQLite settings
-│  ├─ setup-own-audio-device.ps1   Elevated script: install VB-Cable / rename virtual endpoints
-│  ├─ swap-dist-on-exit.ps1        One-shot helper: swaps dist_new into dist after the old instance closes
-│  ├─ RnNoiseBench/                Tiny benchmark comparing scalar vs AVX2 rnnoise.dll CPU cost
-│  └─ vbcable/pack46/              VB-Cable driver package (VBCABLE_Driver_Pack46.zip)
+EasyAudio/
+├─ README.md, TUTORIAL.md, REQUIREMENTS.md
+├─ config.json                     Configuration template
+├─ docs/screenshots/               Live GUI captures (main.png, mixer.png)
+├─ dist/                           Ready-to-run build (EasyAudio.exe, DLLs, config.json)
 ├─ src/EasyEffectsWin/
 │  ├─ EasyEffectsWin.csproj        WPF app, net8.0-windows, NAudio 2.2.1
-│  ├─ app.manifest                 Per-monitor DPI awareness
-│  ├─ App.xaml / App.xaml.cs       Startup, config loading (with invalid-file recovery), screenshot mode
-│  ├─ Theme.xaml                   Dark theme: brushes, buttons, sliders, switches, dropdown, scrollbar
-│  ├─ MainWindow.xaml / .xaml.cs   Full GUI + device enumeration, live updates, meters, auto-save
-│  ├─ AppConfig.cs                 JSON configuration model, defaults, Save(), ResolveConfigPath()
-│  ├─ AudioEngine.cs               WASAPI capture → DSP chain → ring buffer → WASAPI render, live ApplyConfig
-│  ├─ OutputBufferProvider.cs      Thread-safe float ring buffer pulled by WasapiOut
-│  ├─ AudioSessionScanner.cs       Enumerates per-app WASAPI render sessions (App Mixer)
-│  └─ Dsp/
-│     ├─ IAudioEffect.cs, GainUtil.cs, FloatQueue.cs
-│     ├─ RnNoiseEffect.cs          Easy Effects RNNoise port + P/Invoke + live UpdateConfig
-│     ├─ SoundTouchPitchEffect.cs  Easy Effects Pitch port + SoundTouch P/Invoke + live UpdateConfig
-│     └─ CompressorEffect.cs       Compressor + live UpdateConfig
-└─ third_party/
-   ├─ rnnoise/rnnoise-0.2/         Xiph RNNoise v0.2 source + model
-   │  ├─ bin\rnnoise.dll           Bundled build: MSVC /arch:AVX2 (≈2.4 % CPU on this PC)
-   │  ├─ bin_avx2\rnnoise.dll      Same AVX2 build (kept for reference)
-   │  └─ bin_scalar\rnnoise.dll    Scalar fallback for CPUs without AVX2 (≈4.5 % CPU)
-   ├─ soundtouch/v2.3.3/           Official SoundTouch 2.3.3 DLL + headers + C# wrapper (reference)
-   ├─ werman/v1.22/                werman RNNoise VST/LV2 release (reference, not used at runtime)
-   └─ NAudio-src/                  NAudio source (API reference only)
+│  ├─ App.xaml(.cs), AppConfig.cs  Startup, config load/save, screenshot mode
+│  ├─ MainWindow.xaml(.cs)         Full GUI, device pickers, live meters, auto-save
+│  ├─ AudioEngine.cs               Capture → DSP → Stream mix render; monitor; app mix
+│  ├─ OutputBufferProvider.cs      Thread-safe float ring buffer for WASAPI output
+│  ├─ ProcessLoopbackCapture.cs    Per-process WASAPI loopback tap (App Mixer routing)
+│  ├─ AppRouting.cs                Per-app persisted output routing (virtual-endpoint rescue)
+│  ├─ AudioSessionScanner.cs       Per-app WASAPI render session enumeration
+│  ├─ Presets.cs                   Easy Effects / Natural Voice presets
+│  ├─ Theme.xaml, Assets/          Dark theme + icon/background art
+│  └─ Dsp/                         RnNoiseEffect, SoundTouchPitchEffect, CompressorEffect, helpers
+├─ third_party/
+│  ├─ rnnoise/rnnoise-0.2/         Xiph RNNoise v0.2 source + model data
+│  │  ├─ bin/rnnoise.dll           Bundled AVX2 build (used by the app)
+│  │  ├─ bin_avx2/rnnoise.dll      AVX2 build copy
+│  │  └─ bin_scalar/rnnoise.dll    Scalar fallback for CPUs without AVX2
+│  └─ soundtouch/v2.3.3/           SoundTouch 2.3.3 DLL, header, C# wrapper
+└─ tools/
+   ├─ setup-own-audio-device.ps1   Elevated: install VB-Cable, rename endpoints (VBCable / TwoBus / RenameSonar)
+   ├─ vbcable/pack46/              Bundled VB-Cable Pack 46 driver files
+   ├─ RnNoiseBench, TonePlayer, ProcessTapTest, MicTapTest, LoopSelfTest, DevTapTest, RouteTest, Diag
+   └─ *.png                         Earlier development UI renders
 ```
 
 ---
 
 ## Building from source
 
-Toolchain on this PC: .NET SDK 8.0.428 installed under `%LOCALAPPDATA%\Microsoft\dotnet` (the system
-`dotnet.exe` only has the runtime), NAudio 2.2.1 from NuGet, VS Build Tools 2022 for the native DLLs.
+Needs .NET SDK 8.0 (the reference PC has it at `%LOCALAPPDATA%\Microsoft\dotnet\dotnet.exe`); see
+[REQUIREMENTS.md](REQUIREMENTS.md) for details.
 
 ```powershell
-$dotnet = "$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe"
+$dotnet = "$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe"   # or any .NET 8 SDK on PATH
 & $dotnet build   src\EasyEffectsWin\EasyEffectsWin.csproj -c Release
-& $dotnet publish src\EasyEffectsWin\EasyEffectsWin.csproj -c Release -o dist
-copy config.json dist\config.json
+& $dotnet publish src\EasyEffectsWin\EasyEffectsWin.csproj -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -o dist
+Copy-Item config.json dist\config.json -Force
 ```
 
-Native dependencies (already built/copied into `dist`):
+Native dependencies (checked in, copied to `dist/` by the csproj):
 
-- **rnnoise.dll** — built with MSVC from Xiph RNNoise v0.2 (`src/denoise.c rnn.c pitch.c kiss_fft.c celt_lpc.c
-  nnet.c nnet_default.c parse_lpcnet_weights.c rnnoise_data.c rnnoise_tables.c`, model `rnnoise_data-0b50c45.tar.gz`
-  from media.xiph.org, `/DWIN32 /DRNNOISE_BUILD /DDLL_EXPORT`). The bundled `bin\rnnoise.dll` is compiled with
-  `/arch:AVX2` (intrinsics path in `vec_avx.h`, ~1.9× faster than scalar). `bin_scalar\rnnoise.dll` is the
-  non-vectorised fallback for CPUs without AVX2 — copy it over if needed. A small `src/os_support.h` shim was
-  added for that fallback path.
-- **SoundTouchDLL_x64.dll** — official x64 binary from `soundtouch_dll-2.3.3.zip` (surina.net), unmodified.
-
-The csproj copies both DLLs next to the executable and into `dist` automatically.
-
-A development aid is built in: `EasyEffectsWin.exe --screenshot <png> [--screenshot-running]` renders the UI
-off-screen to a PNG (used to produce the images above) and exits.
+- **`rnnoise.dll`** — MSVC build from Xiph RNNoise v0.2 sources in `third_party/rnnoise/rnnoise-0.2`
+  (`/arch:AVX2`; `/DWIN32 /DRNNOISE_BUILD /DDLL_EXPORT`). Copy `bin_scalar\rnnoise.dll` over it for CPUs
+  without AVX2.
+- **`SoundTouchDLL_x64.dll`** — official x64 binary from SoundTouch 2.3.3, unmodified.
 
 ---
 
 ## Known limitations / next milestones
 
-- **Not bit-identical compressors:** Easy Effects hosts LSP's `sc_compressor_stereo`. Our compressor matches
-  the main controls and behavior (soft-knee, stereo-linked peak detector, feed-forward) but not LSP's extra
-  modes (upward/boosting, sidechain HPF/LPF, lookahead, hold, feedback/feed-forward selection). Building LSP
-  for Windows (LGPLv3, MinGW) and hosting its CLAP/LV2/VST3 build would give exact parity if needed.
-- **48 kHz / 32-bit float only:** PD200X and the Sonar virtual mic already run at 48 kHz float. If the mic's
-  default format differs, the app shows a hint and refuses to start with an explanatory message; set it to
-  48000 Hz 32-bit float in Windows Sound settings → Advanced.
-- **No tray icon / auto-start yet:** the window must stay open while running; closing the window stops
-  processing. Next steps: minimize-to-tray, start with Windows, preset hotkeys, importing an Easy Effects
-  preset JSON directly.
-- **Sonar double-feed** only matters if you choose Sonar's `SteelSeries Sonar - Microphone` as the output;
-  the default `nigga headphones` VB-Cable pair is independent and shows no warning.
-- **Compressor range in the GUI** is limited to practical voice ranges (ratio 1–20, attack 0–200 ms,
-  release 10–1000 ms, makeup ±12/24 dB) even though Easy Effects allows wider ranges; values in `config.json`
-  outside those ranges are clamped when the GUI loads them.
-- **App Mixer scope:** volume, mute, live peak and playback-device display are in-app; changing which output
-  device an individual app uses is delegated to Windows' own Volume Mixer button. Apps that render with WASAPI
-  exclusive mode or protected processes (DRM) won't show a controllable session.
-- **AVX2:** the bundled `rnnoise.dll` needs an AVX2-capable CPU (all modern Intel/AMD x64 CPUs; this PC has a
-  Ryzen 7 8700F). For older CPUs replace it with `third_party\rnnoise\rnnoise-0.2\bin_scalar\rnnoise.dll`.
-- **App footprint:** WPF/.NET 8 app, ~160 MB working set while running; not as small as a native Win32 app, but
-  DSP CPU stays around 2–3 % of one core. Tray/auto-start and a lighter native UI remain optional future work.
+- **48 kHz only, no resampling.** Mic must be 48 kHz 32-bit float; `Stream mix` and the monitor must be
+  48 kHz / 2 channels.
+- **Not bit-identical compressors:** Easy Effects hosts LSP's `sc_compressor_stereo`. Our compressor
+  matches the main controls and behaviour but not LSP's upward/sidechain/lookahead/feedback modes.
+- **Pitch latency:** SoundTouch buffers ≈80–150 ms whenever a non-zero pitch shift is active; at zero
+  shift the stage is bypassed.
+- **AVX2 needed** for the bundled `rnnoise.dll`; use the scalar DLL on older CPUs.
+- **No installer / tray icon / auto-update** yet. `"autoStart": true` starts processing when the window
+  opens, not at Windows logon. Closing the window stops processing.
+- **App Mixer scope:** shared-mode WASAPI sessions only; exclusive-mode and DRM-protected apps are not
+  listed. Apps on virtual endpoints cannot be tapped until moved to an audible physical device
+  (automatic for Spotify via one restart; manual restart for others).
+- **Compressor GUI ranges** are clamped to practical voice ranges (ratio 1–20, attack 0–200 ms, release
+  10–1000 ms, makeup ±12/24 dB); out-of-range `config.json` values are clamped on load.
+- **Footprint:** WPF/.NET 8, ~160 MB working set while running; DSP CPU ≈2–3 % of one core.
 
 ---
 
 ## Licensing
 
-The app is GPL-3.0-compatible and derives behavior from Easy Effects (GPL-3.0-or-later), so publish it under
-GPL-3.0-or-later with source. Third-party parts: RNNoise (BSD-3-Clause), SoundTouch (LGPL-2.1), NAudio (MIT);
+Easy Audio derives its behaviour from Easy Effects (GPL-3.0-or-later) and is published under
+**GPL-3.0-or-later**. Third-party parts: RNNoise (BSD-3-Clause), SoundTouch (LGPL-2.1), NAudio (MIT);
+VB-Audio Virtual Cable is free/donationware from vb-audio.com (bundled installer in `tools/vbcable/`);
 LSP plugins (LGPL-3.0) are only referenced, not bundled.
