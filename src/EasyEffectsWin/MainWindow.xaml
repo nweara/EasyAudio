@@ -558,7 +558,12 @@
                                         <Grid x:Name="GrTrack" Grid.Row="1" Height="6" Margin="0,8,0,0">
                                             <Border CornerRadius="3" Background="{StaticResource TrackBrush}"/>
                                             <Border x:Name="GrFill" CornerRadius="3" Background="{StaticResource WarningBrush}"
-                                                    HorizontalAlignment="Right" Width="0"/>
+                                                    HorizontalAlignment="Right" Width="{Binding ActualWidth, ElementName=GrTrack}"
+                                                    RenderTransformOrigin="1,0.5">
+                                                <Border.RenderTransform>
+                                                    <ScaleTransform x:Name="GrScale" ScaleX="0"/>
+                                                </Border.RenderTransform>
+                                            </Border>
                                         </Grid>
                                     </Grid>
                                 </Border>
@@ -620,7 +625,12 @@
                                 <Grid x:Name="InputMeterTrack" Grid.Column="1" Height="8" VerticalAlignment="Center" Margin="0,0,14,0">
                                     <Border CornerRadius="4" Background="{StaticResource TrackBrush}"/>
                                     <Border x:Name="InputMeterFill" CornerRadius="4" Background="{StaticResource MeterGradient}"
-                                            HorizontalAlignment="Left" Width="0"/>
+                                            HorizontalAlignment="Left" Width="{Binding ActualWidth, ElementName=InputMeterTrack}"
+                                            RenderTransformOrigin="0,0.5">
+                                        <Border.RenderTransform>
+                                            <ScaleTransform x:Name="InputMeterScale" ScaleX="0"/>
+                                        </Border.RenderTransform>
+                                    </Border>
                                 </Grid>
                                 <TextBlock x:Name="InputLevelText" Grid.Column="2" Text="−∞ dBFS" Style="{StaticResource ValueTextStyle}"/>
                             </Grid>
@@ -635,7 +645,12 @@
                                 <Grid x:Name="OutputMeterTrack" Grid.Column="1" Height="8" VerticalAlignment="Center" Margin="0,0,14,0">
                                     <Border CornerRadius="4" Background="{StaticResource TrackBrush}"/>
                                     <Border x:Name="OutputMeterFill" CornerRadius="4" Background="{StaticResource MeterGradient}"
-                                            HorizontalAlignment="Left" Width="0"/>
+                                            HorizontalAlignment="Left" Width="{Binding ActualWidth, ElementName=OutputMeterTrack}"
+                                            RenderTransformOrigin="0,0.5">
+                                        <Border.RenderTransform>
+                                            <ScaleTransform x:Name="OutputMeterScale" ScaleX="0"/>
+                                        </Border.RenderTransform>
+                                    </Border>
                                 </Grid>
                                 <TextBlock x:Name="OutputLevelText" Grid.Column="2" Text="−∞ dBFS" Style="{StaticResource ValueTextStyle}"/>
                             </Grid>

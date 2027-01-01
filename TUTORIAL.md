@@ -187,7 +187,9 @@ Double-click **`dist\EasyAudio.exe`**. The window opens on the **Studio** tab:
    - Flip the switch on, choose your **headphones** (e.g. `Headphones (AWPRO H Wired Game)`) and set the
      volume (100 % is typical). This is what you hear; it does not change what goes to `nigga mic`.
 6. Click **Start microphone** (top-right). The pill turns green (**Running**) and the button turns red
-   (**Stop microphone**). Talk and check that the input/output meters move.
+   (**Stop microphone**). Talk and check that the input/output meters move. The footer under the meters
+   shows live buffering stats: `queue <ms> · output low-latency 2.7 ms · underruns 0 · overruns 0` (or
+   `output event 10.0 ms` on endpoints that only offer standard shared mode).
 
 > **Using this on a different PC than the author's?** `dist\config.json` starts with the author's device
 > names (`PD200X`, `Headphones (AWPRO H Wired Game)`), `autoStart: true` and `routedApps: ["Spotify"]`.
@@ -283,8 +285,11 @@ routes it:
 - **Pitch without latency:** at 0 semitones / 0 cents / 0 octaves the Pitch stage is bypassed completely
   (zero SoundTouch buffering). Turn the Pitch card off for the lowest possible latency, or leave it on and
   only pay the ≈80–150 ms when you actually shift pitch.
-- **Buffer sizes** live in `config.json`: `captureBufferMs` (default shipped `dist/config.json`: 10) and
-  `outputLatencyMs` (default 20). Leave them unless you need to trade latency for stability.
+- **Buffer sizes** live in `config.json`: `captureBufferMs` (default 10) sets the WASAPI capture buffer hint.
+  `outputLatencyMs` (default 10) is the latency hint for the fallback WasapiOut path (endpoints without
+  low-latency shared mode) and for the Personal mix monitor. On `Stream mix` the app automatically uses the
+  endpoint's minimum IAudioClient3 period (2.67 ms on VB-Cable) and holds its queue near 13 ms with drift
+  compensation, so no tuning is needed for the main path.
 - **Auto-start processing:** `"autoStart": true` starts the chain as soon as the window opens. This is not
   a Windows logon auto-start — launch the exe yourself (or put a shortcut in your Startup folder).
 - **Pitch advanced settings:** quick-seek, anti-alias, sequence length (40 ms), seek window (15 ms) and
@@ -299,8 +304,11 @@ routes it:
 
 ## Step 9 — Verify everything works
 
-1. **Running state:** green pill shows *Running*; input and output meters move when you talk; buffer
-   underruns = 0 and overruns = 0.
+1. **Running state:** green pill shows *Running*; input and output meters move when you talk. The footer line
+   under the metres should read like `Voice activity 0.00 · queue 8 ms · output low-latency 2.7 ms ·
+   underruns 0 · overruns 0` — `queue` normally stays between about 5 and 17 ms, `output low-latency 2.7 ms`
+   confirms the IAudioClient3 render path is active (otherwise it says `event 10.0 ms`), and underruns /
+   overruns stay at 0.
 2. **Personal mix:** switch on and you hear your processed voice in your headphones.
 3. **Games / Discord:** they record `nigga mic (VB-Audio Virtual Cable)` — their mic test meter moves
    when you talk, and stays silent when you are quiet.
@@ -309,8 +317,11 @@ routes it:
 5. **App Mixer:** Spotify row turns green after *Route through mic*; with a song playing the app's mini
    meter moves and the people in Discord hear the song together with your mic. The Spotify row subtitle
    reads *Routed through mic — mixed into Stream mix (nigga mic)*.
-6. **Expected latency:** with Easy Effects preset, pitch at 0 st (bypassed) and default buffers, the mic
-   path is roughly 40–55 ms. Actively shifting pitch adds ≈80–150 ms of SoundTouch buffering.
+6. **Expected latency:** with Easy Effects preset, pitch at 0 st (bypassed) and default buffers, buffering
+   inside Easy Audio is now roughly 35 ms (10 ms capture block + 10 ms RNNoise frame + ~13 ms drift-controlled
+   queue + 2.7 ms low-latency output period), plus the microphone/cable hardware delay. On the reference PC the
+   Live Levels footer shows `output low-latency 2.7 ms` and a `queue` of 5–17 ms with 0 underruns/overruns.
+   Actively shifting pitch adds ≈80–150 ms of SoundTouch buffering.
 
 ---
 
@@ -332,7 +343,7 @@ routes it:
 | Routed app is silent for others | If it was playing to a virtual endpoint, Spotify restarts once (press Play if paused); other apps need a restart or next track. Apps in exclusive mode cannot be tapped. |
 | Setup script: "not recognized as administrator" / access denied | Start PowerShell with *Run as administrator*; the script needs admin to install the driver and rename protected endpoints. |
 | Setup script never finds VB-Cable endpoints | Reboot once after first install, sign in, and re-run `-Target VBCable` then `-Target TwoBus`; check `tools\setup-own-audio-device.log` and `tools\setup-own-audio-device.worker.log`. |
-| Audio glitches after setup | The script restarts `AudioEndpointBuilder` — audio briefly drops out. Close/reopen your audio apps if a session went stale. Buffer underruns shown in Live Levels: raise `captureBufferMs` / `outputLatencyMs` slightly in `config.json`. |
+| Audio glitches after setup | The script restarts `AudioEndpointBuilder` — audio briefly drops out. Close/reopen your audio apps if a session went stale. If Live Levels shows recurring underruns/overruns while the system is otherwise idle, make sure `Stream mix` runs at 48 kHz stereo, close CPU-heavy background apps, or slightly raise `captureBufferMs` in `config.json`. On the reference PC the main path held `queue 5–17 ms` with 0 underruns / 0 overruns. |
 | App crashes at start with an AVX2/illegal-instruction error | Your CPU lacks AVX2: copy `third_party\rnnoise\rnnoise-0.2\bin_scalar\rnnoise.dll` over `dist\rnnoise.dll`. |
 | Config got corrupted after hand-editing | The app backs it up as `config.json.invalid.bak` and starts with defaults. Delete `config.json` to reset. |
 

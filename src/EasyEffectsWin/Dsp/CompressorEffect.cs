@@ -33,6 +33,7 @@ public sealed class CompressorEffect : IAudioEffect
     private double _releaseMs = 100.0;
     private double _attackCoef;
     private double _releaseCoef;
+    private double _noCompressionLinear = 1.0;
     private int _sampleRate = 48000;
 
     private double _envLinear;
@@ -71,6 +72,7 @@ public sealed class CompressorEffect : IAudioEffect
             {
                 _attackCoef = SmoothingCoefficient(_attackMs, _sampleRate);
                 _releaseCoef = SmoothingCoefficient(_releaseMs, _sampleRate);
+                _noCompressionLinear = Math.Pow(10.0, (_thresholdDb - (_kneeDb * 0.5)) / 20.0);
             }
         }
     }
@@ -82,6 +84,7 @@ public sealed class CompressorEffect : IAudioEffect
             _sampleRate = sampleRate;
             _attackCoef = SmoothingCoefficient(_attackMs, sampleRate);
             _releaseCoef = SmoothingCoefficient(_releaseMs, sampleRate);
+            _noCompressionLinear = Math.Pow(10.0, (_thresholdDb - (_kneeDb * 0.5)) / 20.0);
             _envLinear = 0.0;
             _prepared = true;
         }
@@ -120,6 +123,7 @@ public sealed class CompressorEffect : IAudioEffect
         float outputGain;
         double attackCoef;
         double releaseCoef;
+        double noCompressionLinear;
 
         lock (_lock)
         {
@@ -132,6 +136,7 @@ public sealed class CompressorEffect : IAudioEffect
             outputGain = _outputGain;
             attackCoef = _attackCoef;
             releaseCoef = _releaseCoef;
+            noCompressionLinear = _noCompressionLinear;
         }
 
         GainUtil.ApplyGain(left, right, frames, inputGain);
@@ -159,39 +164,52 @@ public sealed class CompressorEffect : IAudioEffect
                 _envLinear = (releaseCoef * _envLinear) + ((1.0 - releaseCoef) * peak);
             }
 
-            var envDb = _envLinear > 1e-7 ? 20.0 * Math.Log10(_envLinear) : FloorDb;
-
-            // Static soft-knee curve -> gain reduction in dB (<= 0).
-            var over = envDb - thresholdDb;
+            // Below the knee there is no gain reduction: skip the expensive log10/pow entirely.
             double grDb;
-            if (kneeDb <= 0.0)
-            {
-                grDb = over > 0.0 ? -over * slope : 0.0;
-            }
-            else if (over <= (-kneeDb / 2.0))
+            if (_envLinear <= noCompressionLinear)
             {
                 grDb = 0.0;
             }
-            else if (over >= (kneeDb / 2.0))
+            else
             {
-                grDb = -over * slope;
+                var envDb = _envLinear > 1e-7 ? 20.0 * Math.Log10(_envLinear) : FloorDb;
+                var over = envDb - thresholdDb;
+                if (kneeDb <= 0.0)
+                {
+                    grDb = over > 0.0 ? -over * slope : 0.0;
+                }
+                else if (over >= (kneeDb / 2.0))
+                {
+                    grDb = -over * slope;
+                }
+                else
+                {
+                    var t = over + (kneeDb / 2.0);
+                    grDb = -slope * t * t / (2.0 * kneeDb);
+                }
+            }
+
+            if (grDb != 0.0)
+            {
+                grSum += grDb;
+                if (grDb < grMin)
+                {
+                    grMin = grDb;
+                }
+            }
+
+            if (grDb == 0.0 && makeupDb == 0.0)
+            {
+                // Unity gain and unity mix: the compressor passes the sample through unchanged.
+                left[i] = (float)l;
+                right[i] = (float)r;
             }
             else
             {
-                var t = over + (kneeDb / 2.0);
-                grDb = -slope * t * t / (2.0 * kneeDb);
+                var gain = Math.Pow(10.0, (grDb + makeupDb) / 20.0);
+                left[i] = (float)(((l * gain) * mix) + (l * dryMix));
+                right[i] = (float)(((r * gain) * mix) + (r * dryMix));
             }
-
-            grSum += grDb;
-            if (grDb < grMin)
-            {
-                grMin = grDb;
-            }
-
-            var gain = Math.Pow(10.0, (grDb + makeupDb) / 20.0);
-
-            left[i] = (float)(((l * gain) * mix) + (l * dryMix));
-            right[i] = (float)(((r * gain) * mix) + (r * dryMix));
         }
 
         LastGainReductionDb = (float)(grSum / frames);

@@ -13,8 +13,9 @@ A native Windows desktop app (WPF / .NET 8) that gives you a low-latency microph
 | ![Studio tab](docs/screenshots/main.png) | ![App Mixer tab](docs/screenshots/mixer.png) |
 
 Captured from the running `EasyAudio.exe` window: RNNoise → Pitch → Compressor chain active, output
-`Stream mix (VB-Audio Virtual Cable)`, `Personal mix` headphone monitor at 100 %, and the App Mixer
-showing Spotify routed through the mic alongside VRChat, Discord and OpenCode.
+`Stream mix (VB-Audio Virtual Cable)`, `Personal mix` headphone monitor at 100 %, live stats reading
+`queue 5 ms · output low-latency 2.7 ms · underruns 0 · overruns 0`, and the App Mixer showing Spotify
+routed through the mic alongside VRChat.
 
 ---
 
@@ -126,12 +127,35 @@ Notes:
 
 ### Low-latency path
 
-- Event-driven WASAPI capture (default `captureBufferMs` 10), 20 ms output latency
-  (`outputLatencyMs` 20), RNNoise's 10 ms framing, and zero-latency Pitch bypass at zero shift.
-- Typical processed-mic latency is ≈**40–55 ms**; actively shifting pitch adds ≈80–150 ms of SoundTouch
-  buffering.
-- ReadyToRun-published build, `System.GC.ConserveMemory=5`, App Mixer scanning every 2 s only while its
-  tab is open or while an app is routed.
+- **IAudioClient3 low-latency output on `Stream mix`.** VB-Audio Virtual Cable offers a **128-frame
+  (2.67 ms) minimum shared-mode engine period** (standard shared mode is 480 frames / 10 ms). The renderer
+  `LowLatencyWasapiOut.cs` requests that period through `InitializeSharedAudioStream`, uses
+  `AUDCLNT_STREAMFLAGS_EVENTCALLBACK` (the render thread sleeps on the engine event instead of polling) and
+  runs the render thread at MMCSS "Pro Audio" priority. The endpoint buffer is 280 frames (5.8 ms) instead of
+  the old 20 ms polling buffer + 10 ms engine period.
+- **Drift-controlled, bounded queue.** `OutputBufferProvider.cs` holds the queue at a 13.3 ms target
+  (640 frames, observed 5–17 ms) and compensates for the microphone/virtual-cable clock difference with a
+  smooth resampler (±0.04 % speed = under 0.7 cent of pitch) instead of letting latency creep upward. The
+  old queue had a 1 s capacity and no drift control. A 5.3 ms pre-roll (256 frames) builds the cushion when
+  the first captured block arrives.
+- **Fallback / monitor:** if an endpoint does not offer low-latency shared mode, the app falls back to
+  NAudio's event-driven `WasapiOut` (`useEventSync: true`, 10 ms buffer, queue target 16.7 ms) — no polling
+  sleeps there either. Personal mix uses event-driven output at a 10 ms period with the same drift control.
+- **DSP side:** event-driven WASAPI capture (`captureBufferMs` 10), RNNoise's 10 ms framing, zero-latency
+  Pitch bypass at zero shift, unity-gain fast paths in RNNoise/Compressor and a skip of the compressor's
+  per-sample `log10`/`pow` below the knee.
+- **Live stats:** the Live Levels card reports `queue <ms>`, `output low-latency <period> ms` (or
+  `event 10.0 ms`), `underruns` and `overruns` every 100 ms, so the actual queueing latency is visible.
+- **Lightweight UI:** 10 Hz meters (1 Hz while minimised) driven by `RenderTransform` instead of layout
+  changes; App Mixer endpoint names are cached (reading `MMDevice.FriendlyName` costs ~35 ms per endpoint, so
+  the old 2 s scan spent ~350 ms each time); scans run every 2 s only while the App Mixer tab is visible or
+  when a routed app's process ids need refreshing. Result on this PC: total process CPU with the mic chain
+  running is **≈2–4 % of one core** on both tabs (was **≈17–24 %** on the App Mixer tab before these changes).
+- **Typical buffering inside the app is now ≈35 ms** (10 ms capture block + 10 ms RNNoise framing + ~13 ms
+  queue + 2.7 ms output period), down from ≈55+ ms with an unbounded queue that grew with clock drift.
+  Actively shifting pitch still adds ≈80–150 ms of SoundTouch buffering.
+- ReadyToRun-published build, `System.GC.ConserveMemory=5`; private memory ≈155–165 MB (~190–205 MB working
+  set including shared runtime pages) while running with the monitor enabled.
 
 ### How it maps to Easy Effects
 
@@ -165,10 +189,20 @@ Live checks:
 - **Loopback end-to-end:** a test tone routed via `Route through mic` (process loopback) was measured on
   `Stream mix` and at the `nigga mic` capture side (tap RMS ≈0.021, capture RMS ≈0.021, `Stream mix` peak
   ≈0.032) — confirming the full round trip into the recording endpoint games use.
-- **Running state:** capture `PD200X` → RNNoise → Pitch → Compressor → `Stream mix`, 0 underruns /
-  0 overruns after start; compact window with frosted cards over the starry-sky art.
+- **Running state:** capture `PD200X` → RNNoise → Pitch → Compressor → `Stream mix`. Live stats on the
+  updated build read `queue 5–17 ms · output low-latency 2.7 ms · underruns 0 · overruns 0` across minutes of
+  continuous processing; the drift controller kept the queue inside the 5–17 ms band (target 13.3 ms).
+- **Low-latency output probe:** `Stream mix` reported `IAudioClient3` shared periods of default 480 frames
+  (10 ms), fundamental 1, minimum 128 frames (2.67 ms), maximum 480; period-128 `InitializeSharedAudioStream`
+  with `EVENTCALLBACK` succeeded, with a 280-frame (5.8 ms) endpoint buffer.
+- **Loopback tone after the latency changes:** `TonePlayer` (440 Hz) routed through the mic via
+  `Route through mic`; a concurrent capture of `nigga mic` measured **RMS 0.02018** (≈ the expected 0.0212
+  for the 0.03-amplitude test tone), confirming the 2.67 ms renderer mixes routed apps correctly.
+- **CPU / memory measurements (this PC, mic chain running):** before the pass the App Mixer tab used
+  17–24 % of one core (UI thread) with 230 MB private / 281 MB working set; after it the whole process uses
+  ≈2.3–4.1 % of one core on Studio and App Mixer tabs, private memory ≈155–166 MB, working set ≈190–205 MB.
 - **App Mixer:** deduplicated rows per app, live meters, Spotify routed through mic (green state) alongside
-  VRChat, Discord and OpenCode — see the screenshot above.
+  VRChat — see the screenshot above.
 - **Setup script:** VB-Cable Pack 46 installed and endpoints renamed to `Stream mix`, `nigga mic`,
   `Nigga X`; names survived an AudioEndpointBuilder restart.
 
@@ -191,8 +225,8 @@ app starts with defaults.
 |---|---|---|
 | `inputDevice` | `"PD200X"` | Microphone name/needle (matched against active capture devices) |
 | `outputDevice` | `"Stream mix"` | Virtual mic render endpoint name/needle |
-| `captureBufferMs` | `10` | WASAPI capture buffer hint |
-| `outputLatencyMs` | `20` | WASAPI output latency hint |
+| `captureBufferMs` | `10` | WASAPI capture buffer hint (minimum clamp 5 ms) |
+| `outputLatencyMs` | `10` | Latency hint for the fallback WasapiOut path and Personal mix monitor; the `Stream mix` low-latency path uses the endpoint's minimum period automatically |
 | `preset` | `"easy"` | Active preset id (`easy` or `natural`) |
 | `autoStart` | `false` | Start processing when the window opens |
 | `monitorEnabled` | `false` | Personal mix monitor on/off |
@@ -224,8 +258,9 @@ EasyAudio/
 │  ├─ EasyEffectsWin.csproj        WPF app, net8.0-windows, NAudio 2.2.1
 │  ├─ App.xaml(.cs), AppConfig.cs  Startup, config load/save, screenshot mode
 │  ├─ MainWindow.xaml(.cs)         Full GUI, device pickers, live meters, auto-save
-│  ├─ AudioEngine.cs               Capture → DSP → Stream mix render; monitor; app mix
-│  ├─ OutputBufferProvider.cs      Thread-safe float ring buffer for WASAPI output
+│  ├─ AudioEngine.cs               Capture → DSP → Stream mix render (low-latency or fallback); monitor; app mix
+│  ├─ LowLatencyWasapiOut.cs       IAudioClient3 2.67 ms shared-mode event-driven renderer (MMCSS Pro Audio)
+│  ├─ OutputBufferProvider.cs      Bounded float queue with pre-roll + drift-compensating resampler
 │  ├─ ProcessLoopbackCapture.cs    Per-process WASAPI loopback tap (App Mixer routing)
 │  ├─ AppRouting.cs                Per-app persisted output routing (virtual-endpoint rescue)
 │  ├─ AudioSessionScanner.cs       Per-app WASAPI render session enumeration
@@ -284,7 +319,8 @@ Native dependencies (checked in, copied to `dist/` by the csproj):
   (automatic for Spotify via one restart; manual restart for others).
 - **Compressor GUI ranges** are clamped to practical voice ranges (ratio 1–20, attack 0–200 ms, release
   10–1000 ms, makeup ±12/24 dB); out-of-range `config.json` values are clamped on load.
-- **Footprint:** WPF/.NET 8, ~160 MB working set while running; DSP CPU ≈2–3 % of one core.
+- **Footprint:** WPF/.NET 8, ≈155–165 MB private memory (≈190–205 MB working set with shared runtime pages);
+  total CPU with the full mic chain + monitor + UI is ≈2–4 % of one core on the reference Ryzen 7 8700F.
 
 ---
 

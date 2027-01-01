@@ -17,6 +17,9 @@ public sealed class AudioStats
     public long UnderrunFrames { get; init; }
     public long OverrunFrames { get; init; }
     public long CaptureCallbacks { get; init; }
+    public double QueueMs { get; init; }
+    public double OutputEnginePeriodMs { get; init; }
+    public bool LowLatencyOutput { get; init; }
 }
 
 /// <summary>
@@ -42,9 +45,11 @@ public sealed class AudioEngine : IDisposable
     private MMDevice? _captureDevice;
     private MMDevice? _renderDevice;
     private WasapiCapture? _capture;
-    private WasapiOut? _output;
+    private IWavePlayer? _output;
     private OutputBufferProvider? _provider;
     private WaveFormat? _captureFormat;
+    private double _outputEnginePeriodMs = 10.0;
+    private bool _lowLatencyOutput;
 
     private readonly object _monitorLock = new();
     private MMDevice? _monitorDevice;
@@ -169,10 +174,56 @@ public sealed class AudioEngine : IDisposable
         var renderFormat = _renderDevice.AudioClient.MixFormat;
         ValidateRenderFormat(renderFormat);
 
-        _provider = new OutputBufferProvider(SampleRate, Channels);
+        // Prefer the low-latency IAudioClient3 shared stream (2.67 ms periods on VB-Cable). If the endpoint or
+        // driver does not offer it, fall back to NAudio's event-driven WasapiOut (never polling sleeps).
+        LowLatencyWasapiOut? lowLatency = null;
+        try
+        {
+            lowLatency = new LowLatencyWasapiOut(_renderDevice);
+        }
+        catch (Exception ex)
+        {
+            _log($"low-latency render not available: {ex.Message}");
+        }
 
-        _output = new WasapiOut(_renderDevice, AudioClientShareMode.Shared, false, Math.Max(10, _config.OutputLatencyMs));
-        _output.Init(_provider);
+        _provider = null;
+
+        try
+        {
+            if (lowLatency == null)
+            {
+                throw new NotSupportedException("Endpoint does not expose a low-latency shared period.");
+            }
+
+            // Queue target 640 frames = 13.3 ms: enough cushion that the renderer's largest request (the endpoint
+            // buffer is ~280 frames) is always available, while the drift-compensating resampler keeps the queue
+            // pinned there. 5.3 ms pre-roll (256 frames) arms the cushion on the first captured block.
+            var lowLatencyProvider = new OutputBufferProvider(
+                SampleRate, Channels, capacitySeconds: 0.08, leadFrames: 256, targetFrames: 640);
+            lowLatency.Init(lowLatencyProvider);
+            _provider = lowLatencyProvider;
+            _output = lowLatency;
+            _lowLatencyOutput = true;
+            _outputEnginePeriodMs = lowLatency.EnginePeriodMs;
+            _log($"Render path    : low-latency WASAPI IAudioClient3, period {lowLatency.EnginePeriodFrames} frames ({lowLatency.EnginePeriodMs:0.00} ms), endpoint buffer {lowLatency.BufferFrames} frames");
+        }
+        catch (Exception ex)
+        {
+            _log($"low-latency render unavailable ({ex.Message}); using event-driven WasapiOut");
+            lowLatency?.Dispose();
+
+            // Event-driven WasapiOut reads 480-frame blocks; centre the queue a little higher so a whole read
+            // block is always buffered (target 800 frames = 16.7 ms).
+            var fallbackProvider = new OutputBufferProvider(
+                SampleRate, Channels, capacitySeconds: 0.1, leadFrames: 256, targetFrames: 800);
+            var fallback = new WasapiOut(_renderDevice, AudioClientShareMode.Shared, true, Math.Max(10, _config.OutputLatencyMs));
+            fallback.Init(fallbackProvider);
+            _provider = fallbackProvider;
+            _output = fallback;
+            _lowLatencyOutput = false;
+            _outputEnginePeriodMs = 10.0; // standard shared-mode engine period
+        }
+
         _output.PlaybackStopped += OnPlaybackStopped;
 
         _capture.DataAvailable += OnDataAvailable;
@@ -471,8 +522,10 @@ public sealed class AudioEngine : IDisposable
                 $"Monitor device is {format.SampleRate} Hz / {format.Channels} ch; expected {SampleRate} Hz stereo.");
         }
 
-        var provider = new OutputBufferProvider(SampleRate, Channels);
-        var output = new WasapiOut(selected, AudioClientShareMode.Shared, false, Math.Max(10, _config.OutputLatencyMs));
+        // Monitor: event-driven output (no polling sleeps), 10 ms engine period. Target 800 frames (16.7 ms) so a
+        // whole 480-frame read is always buffered; the drift-compensating resampler holds that level.
+        var provider = new OutputBufferProvider(SampleRate, Channels, capacitySeconds: 0.15, leadFrames: 480, targetFrames: 800);
+        var output = new WasapiOut(selected, AudioClientShareMode.Shared, true, Math.Max(10, _config.OutputLatencyMs));
 
         try
         {
@@ -1003,6 +1056,9 @@ public sealed class AudioEngine : IDisposable
                 UnderrunFrames = counters.UnderrunFrames,
                 OverrunFrames = counters.OverrunFrames,
                 CaptureCallbacks = _captureCallbacks,
+                QueueMs = _provider?.BufferedMilliseconds ?? 0.0,
+                OutputEnginePeriodMs = _outputEnginePeriodMs,
+                LowLatencyOutput = _lowLatencyOutput,
             };
 
             _inSumSq = 0.0;

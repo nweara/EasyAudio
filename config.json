@@ -1,8 +1,8 @@
 ﻿{
     "inputDevice":  "Microphone (PD200X Podcast Microphone)",
     "outputDevice":  "Stream mix",
-    "captureBufferMs":  20,
-    "outputLatencyMs":  40,
+    "captureBufferMs":  10,
+    "outputLatencyMs":  10,
     "statsIntervalSeconds":  5,
     "effects":  [
                     {

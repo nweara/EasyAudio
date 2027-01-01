@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -46,6 +46,10 @@ public partial class MainWindow : Window
     private double _outMeter;
     private double _grMeter;
 
+    // Reading MMDevice.FriendlyName hits the device property store (~35 ms per endpoint on this machine).
+    // Cache names by endpoint id so the 2 s App Mixer scan only pays that cost once per endpoint.
+    private static readonly Dictionary<string, string> DeviceNameCache = new(StringComparer.OrdinalIgnoreCase);
+
     public MainWindow(AppConfig config, string configPath)
     {
         _config = config;
@@ -55,17 +59,28 @@ public partial class MainWindow : Window
 
         _engine = new AudioEngine(_config, _ => { });
 
-        _statsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        // 10 Hz is smooth for meters and halves UI/COM work compared to 20 Hz; 1 Hz while minimised.
+        _statsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         _statsTimer.Tick += OnStatsTick;
 
         _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _saveTimer.Tick += OnSaveTick;
 
+        // Session scans are expensive COM work: run them every 2 s while the App Mixer tab is visible, and while
+        // it is hidden only rescan when a routed app's process ids actually died / a routed app is not tracked yet.
         _mixerTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _mixerTimer.Tick += (_, _) =>
         {
-            // While any app is routed through mic, keep following its process ids even if the App Mixer tab is hidden.
-            if (_mixerVisible || _routedApps.Count > 0)
+            if (WindowState == WindowState.Minimized)
+            {
+                return;
+            }
+
+            if (_mixerVisible)
+            {
+                RefreshMixerAsync();
+            }
+            else if (_routedApps.Count > 0 && RoutedAppsNeedRescan())
             {
                 RefreshMixerAsync();
             }
@@ -90,19 +105,25 @@ public partial class MainWindow : Window
         UpdateMonitorControls();
         UpdateRunningUi(false);
         ResetMeterVisuals();
-        StatsText.Text = "Stopped. Pick your microphone and press “Start microphone”.";
+        StatsText.Text = "Stopped. Pick your microphone and press â€œStart microphoneâ€.";
 
         _statsTimer.Start();
         _mixerTimer.Start();
 
-        // Lightweight when minimized: poll meters 10x less often.
+        // Lightweight when minimized: poll meters 10x less often and pause session scans / peak queries.
         StateChanged += (_, _) =>
         {
             if (_statsTimer != null)
             {
                 _statsTimer.Interval = WindowState == WindowState.Minimized
-                    ? TimeSpan.FromMilliseconds(500)
-                    : TimeSpan.FromMilliseconds(50);
+                    ? TimeSpan.FromSeconds(1)
+                    : TimeSpan.FromMilliseconds(100);
+            }
+
+            if (WindowState != WindowState.Minimized && (_mixerVisible || _routedApps.Count > 0 || _appRowOrder.Count > 0))
+            {
+                // Catch up on app state as soon as the window is visible again.
+                RefreshMixerAsync();
             }
         };
 
@@ -161,7 +182,7 @@ public partial class MainWindow : Window
         => (value > 0 ? "+" : "") + value.ToString(format, CultureInfo.InvariantCulture);
 
     private static string FormatLevel(double db)
-        => db <= -99.0 ? "−∞ dBFS" : $"{F(db, "0.0")} dBFS";
+        => db <= -99.0 ? "âˆ’âˆž dBFS" : $"{F(db, "0.0")} dBFS";
 
     private static double MeterFraction(double db)
         => Math.Clamp((db - MeterFloorDb) / (0.0 - MeterFloorDb), 0.0, 1.0);
@@ -185,6 +206,7 @@ public partial class MainWindow : Window
         public Path MuteIcon = null!;
         public Grid MeterTrack = null!;
         public Border MeterFill = null!;
+        public ScaleTransform MeterScale = null!;
         public Button RouteButton = null!;
         public TextBlock Subtitle = null!;
         public List<AudioSessionControl> Sessions = [];
@@ -320,7 +342,7 @@ public partial class MainWindow : Window
     /// Non-blocking App Mixer refresh: switching tabs is instant and the session scan runs incrementally on the UI
     /// thread, yielding between endpoints so painting and clicks stay responsive. Concurrent requests are coalesced.
     /// </summary>
-    private async void RefreshMixerAsync()
+    private void RefreshMixerAsync()
     {
         if (_mixerRefreshRunning)
         {
@@ -334,7 +356,7 @@ public partial class MainWindow : Window
             do
             {
                 _mixerRefreshQueued = false;
-                await ScanAndApplyMixerAsync();
+                ScanAndApplyMixer();
             } while (_mixerRefreshQueued);
         }
         finally
@@ -343,7 +365,42 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task ScanAndApplyMixerAsync()
+    /// <summary>
+    /// Resolves the endpoint's id and friendly name. FriendlyName goes through the device property store and
+    /// costs ~35 ms per endpoint, so names are cached by id for the lifetime of the process.
+    /// </summary>
+    private static string GetDeviceFriendlyName(MMDevice device, out string deviceId)
+    {
+        deviceId = "";
+        try
+        {
+            deviceId = device.ID;
+        }
+        catch
+        {
+            // Some endpoints transiently fail to report an id; the name is read without caching then.
+        }
+
+        if (deviceId.Length > 0 && DeviceNameCache.TryGetValue(deviceId, out var cached))
+        {
+            return cached;
+        }
+
+        var name = device.FriendlyName;
+        if (deviceId.Length > 0)
+        {
+            DeviceNameCache[deviceId] = name;
+        }
+
+        return name;
+    }
+
+    /// <summary>
+    /// Scans every active render endpoint for audio sessions and updates the App Mixer rows. Runs synchronously
+    /// on the UI thread and takes ~10 ms once endpoint names are cached (the old 2 s scans spent ~350 ms re-reading
+    /// each endpoint's FriendlyName property store and yielding between endpoints).
+    /// </summary>
+    private void ScanAndApplyMixer()
     {
         var ownPid = Environment.ProcessId;
 
@@ -376,10 +433,11 @@ public partial class MainWindow : Window
         {
             foreach (var device in devices)
             {
+                string deviceId;
                 string deviceName;
                 try
                 {
-                    deviceName = device.FriendlyName;
+                    deviceName = GetDeviceFriendlyName(device, out deviceId);
                 }
                 catch
                 {
@@ -399,15 +457,6 @@ public partial class MainWindow : Window
                 }
 
                 var shortDevice = ShortName(deviceName);
-                string deviceId;
-                try
-                {
-                    deviceId = device.ID;
-                }
-                catch
-                {
-                    deviceId = "";
-                }
 
                 for (var i = 0; i < sessions.Count; i++)
                 {
@@ -428,7 +477,7 @@ public partial class MainWindow : Window
                         key = session.GetSessionInstanceIdentifier;
                         if (string.IsNullOrEmpty(key))
                         {
-                            key = device.ID + "|" + pid;
+                            key = deviceId + "|" + pid;
                         }
 
                         appName = AudioSessionScanner.ResolveAppName(pid);
@@ -467,9 +516,6 @@ public partial class MainWindow : Window
                         group.Devices.Add(shortDevice);
                     }
                 }
-
-                // Let WPF paint and process input between endpoints: a scan takes ~0.5 s in total but never blocks.
-                await Dispatcher.Yield(DispatcherPriority.Background);
             }
         }
         finally
@@ -484,7 +530,6 @@ public partial class MainWindow : Window
 
         ApplyMixerGroups(order);
     }
-
     private void ApplyMixerGroups(List<AppAudioGroup> groups)
     {
         groups.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.AppName, b.AppName));
@@ -613,12 +658,16 @@ public partial class MainWindow : Window
             CornerRadius = new CornerRadius(3),
             Background = (Brush)FindResource("TrackBrush"),
         });
+        // Full-width bar scaled with a RenderTransform (GPU/render-thread only): meter ticks never trigger layout.
+        row.MeterScale = new ScaleTransform(0, 1);
         row.MeterFill = new Border
         {
             CornerRadius = new CornerRadius(3),
             Background = (Brush)FindResource("MeterGradient"),
             HorizontalAlignment = HorizontalAlignment.Left,
-            Width = 0,
+            Width = 96,
+            RenderTransformOrigin = new Point(0, 0.5),
+            RenderTransform = row.MeterScale,
         };
         row.MeterTrack.Children.Add(row.MeterFill);
 
@@ -767,7 +816,7 @@ public partial class MainWindow : Window
         if (group.Routed)
         {
             SetRouteButtonRoutedStyle(row);
-            row.Subtitle.Text = "Routed through mic — mixed into Stream mix (nigga mic)";
+            row.Subtitle.Text = "Routed through mic â€” mixed into Stream mix (nigga mic)";
             row.Subtitle.Foreground = (Brush)FindResource("SuccessBrush");
         }
         else
@@ -781,7 +830,7 @@ public partial class MainWindow : Window
 
     private void SetRouteButtonRoutedStyle(AppRowUi row)
     {
-        row.RouteButton.Content = "Routed through mic ✓";
+        row.RouteButton.Content = "Routed through mic âœ“";
         row.RouteButton.Background = (Brush)FindResource("SuccessSoftBrush");
         row.RouteButton.BorderBrush = (Brush)FindResource("SuccessBrush");
         row.RouteButton.Foreground = (Brush)FindResource("SuccessBrush");
@@ -803,7 +852,7 @@ public partial class MainWindow : Window
     {
         if (!_engine.IsRunning)
         {
-            ShowErrorBanner("Start the microphone first", "Click “Start microphone” before routing apps through the mic.");
+            ShowErrorBanner("Start the microphone first", "Click â€œStart microphoneâ€ before routing apps through the mic.");
             return;
         }
 
@@ -853,7 +902,7 @@ public partial class MainWindow : Window
 
         row.Routed = true;
         SetRouteButtonRoutedStyle(row);
-        row.Subtitle.Text = "Routed through mic — mixed into Stream mix (nigga mic)";
+        row.Subtitle.Text = "Routed through mic â€” mixed into Stream mix (nigga mic)";
         row.Subtitle.Foreground = (Brush)FindResource("SuccessBrush");
         StatsText.Text = $"{row.AppName}: tapped and mixed into Stream mix.";
 
@@ -867,7 +916,7 @@ public partial class MainWindow : Window
             else
             {
                 ShowWarningBanner($"Restart {row.AppName} to finish routing",
-                    $"{row.AppName}'s existing stream was stuck on a virtual device. It was switched to your headphones for future streams — restart {row.AppName} (or start its next track) and it will play in your ears and through nigga mic.");
+                    $"{row.AppName}'s existing stream was stuck on a virtual device. It was switched to your headphones for future streams â€” restart {row.AppName} (or start its next track) and it will play in your ears and through nigga mic.");
             }
         }
 
@@ -1068,9 +1117,64 @@ public partial class MainWindow : Window
             }
 
             var fraction = Math.Clamp(Math.Sqrt(Math.Max(0.0, peak)), 0.0, 1.0);
-            row.MeterLevel = Math.Max(fraction, row.MeterLevel - 0.06);
-            row.MeterFill.Width = row.MeterTrack.ActualWidth * row.MeterLevel;
+            var next = Math.Max(fraction, row.MeterLevel - 0.12);
+            if (Math.Abs(next - row.MeterLevel) >= 0.004)
+            {
+                row.MeterLevel = next;
+                row.MeterScale.ScaleX = next;
+            }
         }
+    }
+
+    /// <summary>
+    /// True when the background mixer scan has to run to keep routed apps tapped: missing row for a routed app,
+    /// or all tracked process ids of a routed app have exited (app restarted). Process lookups are far cheaper
+    /// than enumerating every WASAPI session on every render endpoint.
+    /// </summary>
+    private bool RoutedAppsNeedRescan()
+    {
+        foreach (var app in _routedApps)
+        {
+            AppRowUi? row = null;
+            foreach (var candidate in _appRowOrder)
+            {
+                if (string.Equals(candidate.Key, app, StringComparison.OrdinalIgnoreCase))
+                {
+                    row = candidate;
+                    break;
+                }
+            }
+
+            if (row == null)
+            {
+                return true;
+            }
+
+            var anyAlive = false;
+            foreach (var pid in row.Pids)
+            {
+                try
+                {
+                    using var process = Process.GetProcessById(pid);
+                    if (!process.HasExited)
+                    {
+                        anyAlive = true;
+                        break;
+                    }
+                }
+                catch
+                {
+                    // Process exited or id reused by something we do not track.
+                }
+            }
+
+            if (!anyAlive)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // ================================================================================================
@@ -1094,7 +1198,7 @@ public partial class MainWindow : Window
 
             var isFloat = (fmt.Encoding == WaveFormatEncoding.IeeeFloat || fmt.Encoding == WaveFormatEncoding.Extensible)
                           && fmt.BitsPerSample == 32;
-            var formatText = $"{F(fmt.SampleRate / 1000.0, "0.#")} kHz · {fmt.Channels} ch · " +
+            var formatText = $"{F(fmt.SampleRate / 1000.0, "0.#")} kHz Â· {fmt.Channels} ch Â· " +
                              (isFloat ? "32-bit float" : $"{fmt.BitsPerSample}-bit {fmt.Encoding}");
 
             string id;
@@ -1168,12 +1272,12 @@ public partial class MainWindow : Window
             InputHint.Foreground = (Brush)FindResource("TextMutedBrush");
             InputHint.Text = input.Is48k
                 ? input.FormatText
-                : $"{input.FormatText}  ·  set the mic to 48 kHz 32-bit float in Windows Sound settings";
+                : $"{input.FormatText}  Â·  set the mic to 48 kHz 32-bit float in Windows Sound settings";
         }
         else
         {
             InputHint.Foreground = (Brush)FindResource("DangerBrush");
-            InputHint.Text = $"Configured microphone not found: “{_config.InputDevice}”";
+            InputHint.Text = $"Configured microphone not found: â€œ{_config.InputDevice}â€";
         }
 
         if (OutputCombo.SelectedItem is DeviceItem output)
@@ -1183,19 +1287,19 @@ public partial class MainWindow : Window
             if (captureSide != null)
             {
                 OutputHint.Foreground = (Brush)FindResource("TextMutedBrush");
-                OutputHint.Text = $"{output.FormatText}  ·  apps record from “{captureSide}”";
+                OutputHint.Text = $"{output.FormatText}  Â·  apps record from â€œ{captureSide}â€";
             }
             else
             {
                 // A normal speaker/headphone endpoint is not a virtual microphone: games cannot record from it.
                 OutputHint.Foreground = (Brush)FindResource("WarningBrush");
-                OutputHint.Text = "Not a virtual microphone — games can't use this as a mic. Pick “Stream mix”; use Personal mix to hear yourself.";
+                OutputHint.Text = "Not a virtual microphone â€” games can't use this as a mic. Pick â€œStream mixâ€; use Personal mix to hear yourself.";
             }
         }
         else
         {
             OutputHint.Foreground = (Brush)FindResource("DangerBrush");
-            OutputHint.Text = $"Configured output not found: “{_config.OutputDevice}”";
+            OutputHint.Text = $"Configured output not found: â€œ{_config.OutputDevice}â€";
         }
     }
 
@@ -1431,7 +1535,7 @@ public partial class MainWindow : Window
             var error = _engine.UpdateMonitor();
             if (error != null)
             {
-                ShowErrorBanner("Couldn't start audio monitoring", error + " — the microphone chain is still running.");
+                ShowErrorBanner("Couldn't start audio monitoring", error + " â€” the microphone chain is still running.");
             }
             else if (Banner.Visibility == Visibility.Visible && BannerTitle.Text == "Couldn't start audio monitoring")
             {
@@ -1546,8 +1650,8 @@ public partial class MainWindow : Window
         _engineBusy = true;
         StartStopButton.IsEnabled = false;
 
-        // Paint the disabled "Starting…" state immediately, before the synchronous WASAPI setup begins.
-        StartStopText.Text = "Starting…";
+        // Paint the disabled "Startingâ€¦" state immediately, before the synchronous WASAPI setup begins.
+        StartStopText.Text = "Startingâ€¦";
         StartStopIcon.Data = Geometry.Parse("M8 5v14l11-7z");
         StartStopIcon.Fill = new SolidColorBrush(Color.FromRgb(0x07, 0x10, 0x1E));
 
@@ -1612,7 +1716,7 @@ public partial class MainWindow : Window
             UpdateRunningUi(false);
             ResetMeterVisuals();
             HideBanner();
-            StatsText.Text = "Stopped. Press “Start microphone” to resume.";
+            StatsText.Text = "Stopped. Press â€œStart microphoneâ€ to resume.";
         }
         finally
         {
@@ -1745,7 +1849,7 @@ public partial class MainWindow : Window
     {
         if (_engine.MonitorError != null)
         {
-            ShowErrorBanner("Couldn't start audio monitoring", _engine.MonitorError + " — the microphone chain is still running.");
+            ShowErrorBanner("Couldn't start audio monitoring", _engine.MonitorError + " â€” the microphone chain is still running.");
             return;
         }
 
@@ -1758,8 +1862,8 @@ public partial class MainWindow : Window
         if (FindCaptureSideName(_engine.RenderDeviceName) == null)
         {
             ShowWarningBanner("This output is not a virtual microphone",
-                $"“{ShortName(_engine.RenderDeviceName)}” is a normal playback device, so games and chat apps cannot record your processed mic from it. " +
-                "Pick “Stream mix” as the Stream Mix Output to feed the game, and use Personal mix to hear yourself in headphones.");
+                $"â€œ{ShortName(_engine.RenderDeviceName)}â€ is a normal playback device, so games and chat apps cannot record your processed mic from it. " +
+                "Pick â€œStream mixâ€ as the Stream Mix Output to feed the game, and use Personal mix to hear yourself in headphones.");
             return;
         }
 
@@ -1775,9 +1879,9 @@ public partial class MainWindow : Window
 
         var who = string.Join(", ", others.Select(a => a.Replace("SteelSeriesSonar", "SteelSeries Sonar")));
         BannerText.Text =
-            $"{who} is also sending audio into “{ShortName(_engine.RenderDeviceName)}”. " +
+            $"{who} is also sending audio into â€œ{ShortName(_engine.RenderDeviceName)}â€. " +
             "If that is SteelSeries Sonar still using your microphone as its Mic input, apps will hear your voice twice. " +
-            "In Sonar → Mic pick a silent input device (e.g. Steam Streaming Microphone), or choose the VB-Cable output instead.";
+            "In Sonar â†’ Mic pick a silent input device (e.g. Steam Streaming Microphone), or choose the VB-Cable output instead.";
         Banner.Visibility = Visibility.Visible;
     }
 
@@ -1787,7 +1891,8 @@ public partial class MainWindow : Window
 
     private void OnStatsTick(object? sender, EventArgs e)
     {
-        if (_mixerVisible)
+        // Peak queries + row updates only when the user can actually see them.
+        if (_mixerVisible && WindowState != WindowState.Minimized)
         {
             UpdateMixerMeters();
         }
@@ -1803,22 +1908,47 @@ public partial class MainWindow : Window
         var outFraction = MeterFraction(s.OutputRmsDb);
         var grFraction = Math.Clamp(-s.GainReductionAvgDb / GrScaleDb, 0.0, 1.0);
 
-        // Instant rise, smooth fall for a pleasant meter feel.
-        _inMeter = Math.Max(inFraction, _inMeter - 0.045);
-        _outMeter = Math.Max(outFraction, _outMeter - 0.045);
-        _grMeter = Math.Max(grFraction, _grMeter - 0.035);
+        // Instant rise, smooth fall for a pleasant meter feel (tuned for the 100 ms tick).
+        _inMeter = Math.Max(inFraction, _inMeter - 0.085);
+        _outMeter = Math.Max(outFraction, _outMeter - 0.085);
+        _grMeter = Math.Max(grFraction, _grMeter - 0.065);
 
-        InputMeterFill.Width = InputMeterTrack.ActualWidth * _inMeter;
-        OutputMeterFill.Width = OutputMeterTrack.ActualWidth * _outMeter;
-        GrFill.Width = GrTrack.ActualWidth * _grMeter;
+        // Transform-only meter updates: no layout passes on every tick.
+        InputMeterScale.ScaleX = _inMeter;
+        OutputMeterScale.ScaleX = _outMeter;
+        GrScale.ScaleX = _grMeter;
 
-        InputLevelText.Text = FormatLevel(s.InputRmsDb);
-        OutputLevelText.Text = FormatLevel(s.OutputRmsDb);
-        GrValue.Text = s.GainReductionAvgDb <= -0.05f ? $"{F(s.GainReductionAvgDb, "0.0")} dB" : "0.0 dB";
+        var inputText = FormatLevel(s.InputRmsDb);
+        if (!string.Equals(InputLevelText.Text, inputText, StringComparison.Ordinal))
+        {
+            InputLevelText.Text = inputText;
+        }
 
-        EngineInfoText.Text = _engine.FormatSummary;
-        StatsText.Text =
-            $"Voice activity {F(s.VadProbability, "0.00")}  ·  buffer underruns {s.UnderrunFrames}  ·  overruns {s.OverrunFrames}";
+        var outputText = FormatLevel(s.OutputRmsDb);
+        if (!string.Equals(OutputLevelText.Text, outputText, StringComparison.Ordinal))
+        {
+            OutputLevelText.Text = outputText;
+        }
+
+        var grText = s.GainReductionAvgDb <= -0.05f ? $"{F(s.GainReductionAvgDb, "0.0")} dB" : "0.0 dB";
+        if (!string.Equals(GrValue.Text, grText, StringComparison.Ordinal))
+        {
+            GrValue.Text = grText;
+        }
+
+        if (!string.Equals(EngineInfoText.Text, _engine.FormatSummary, StringComparison.Ordinal))
+        {
+            EngineInfoText.Text = _engine.FormatSummary;
+        }
+
+        var path = s.LowLatencyOutput ? "low-latency" : "event";
+        var statsText =
+            $"Voice activity {F(s.VadProbability, "0.00")}  Â·  queue {F(s.QueueMs, "0")} ms  Â·  " +
+            $"output {path} {F(s.OutputEnginePeriodMs, "0.0")} ms  Â·  underruns {s.UnderrunFrames}  Â·  overruns {s.OverrunFrames}";
+        if (!string.Equals(StatsText.Text, statsText, StringComparison.Ordinal))
+        {
+            StatsText.Text = statsText;
+        }
     }
 
     private void ResetMeterVisuals()
@@ -1827,15 +1957,15 @@ public partial class MainWindow : Window
         _outMeter = 0;
         _grMeter = 0;
 
-        InputMeterFill.Width = 0;
-        OutputMeterFill.Width = 0;
-        GrFill.Width = 0;
+        InputMeterScale.ScaleX = 0;
+        OutputMeterScale.ScaleX = 0;
+        GrScale.ScaleX = 0;
 
-        InputLevelText.Text = "−∞ dBFS";
-        OutputLevelText.Text = "−∞ dBFS";
+        InputLevelText.Text = "âˆ’âˆž dBFS";
+        OutputLevelText.Text = "âˆ’âˆž dBFS";
         GrValue.Text = "0.0 dB";
-        EngineInfoText.Text = "48 kHz · 2 ch · 32-bit float";
-        StatsText.Text = "Starting…";
+        EngineInfoText.Text = "48 kHz Â· 2 ch Â· 32-bit float";
+        StatsText.Text = "Startingâ€¦";
     }
 
     // ================================================================================================

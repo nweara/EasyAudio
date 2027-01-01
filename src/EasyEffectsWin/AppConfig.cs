@@ -19,8 +19,11 @@ public sealed class AppConfig
     /// <summary>Capture buffer length requested from WASAPI in milliseconds (event-driven capture).</summary>
     public int CaptureBufferMs { get; set; } = 10;
 
-    /// <summary>Output latency hint for WASAPI shared mode playback in milliseconds.</summary>
-    public int OutputLatencyMs { get; set; } = 20;
+    /// <summary>
+    /// Output latency hint in milliseconds for the fallback WasapiOut render path and the Personal mix monitor.
+    /// The Stream mix output uses the endpoint's lowest IAudioClient3 shared period automatically when available.
+    /// </summary>
+    public int OutputLatencyMs { get; set; } = 10;
 
     /// <summary>Currently selected effect preset: "easy" or "natural".</summary>
     public string Preset { get; set; } = "easy";

@@ -158,7 +158,11 @@ public sealed class RnNoiseEffect : IAudioEffect
             _frameIn[i] = samples[i] * ShortScale;
         }
 
-        Array.Copy(_frameIn, _frameDry, FrameSize);
+        // Only keep the dry frame when it contributes to the mix (wet = 0 dB / dry = 0 is the default).
+        if (_dry != 0.0f)
+        {
+            Array.Copy(_frameIn, _frameDry, FrameSize);
+        }
 
         vad = RNNoiseNative.rnnoise_process_frame(state, _frameOut, _frameIn);
 
@@ -191,6 +195,29 @@ public sealed class RnNoiseEffect : IAudioEffect
     {
         var wet = _wet;
         var dry = _dry;
+
+        if (dry == 0.0f)
+        {
+            // Pure wet path (the default): avoid touching the dry frame entirely.
+            var scale = wet * InvShortScale;
+            for (var i = 0; i < FrameSize; i++)
+            {
+                _mixed[i] = _frameOut[i] * scale;
+            }
+
+            return;
+        }
+
+        if (wet == 0.0f)
+        {
+            var scale = dry * InvShortScale;
+            for (var i = 0; i < FrameSize; i++)
+            {
+                _mixed[i] = _frameDry[i] * scale;
+            }
+
+            return;
+        }
 
         for (var i = 0; i < FrameSize; i++)
         {

@@ -13,8 +13,8 @@ See [TUTORIAL.md](TUTORIAL.md) for the step-by-step setup walkthrough.
 |---|---|
 | **Operating system** | Windows 11 x64 (verified on Windows 11 24H2), or Windows 10 x64 build 20348+. "Route through mic" uses WASAPI process loopback (`VAD\Process_Loopback`), which needs Windows 10 build 20348 / Windows 11. Moving an app off a silent virtual endpoint (e.g. Spotify auto-move) uses the Windows 11 `Windows.Media.Internal.AudioPolicyConfig` API. |
 | **Runtime** | **.NET 8 Desktop Runtime (x64)** — `Microsoft.NETCore.App 8.0` and `Microsoft.WindowsDesktop.App 8.0`. The build in `dist/` is framework-dependent (ReadyToRun), so the runtime must be installed. Check with `dotnet --list-runtimes`; download from <https://dotnet.microsoft.com/download/dotnet/8.0> (".NET Desktop Runtime 8.0.x – Windows x64"). |
-| **CPU** | x64 CPU with **AVX2** (the bundled `dist/rnnoise.dll` is compiled `/arch:AVX2`; measured ≈2.4 % of one core on a Ryzen 7 8700F). Without AVX2, replace `dist/rnnoise.dll` with `third_party/rnnoise/rnnoise-0.2/bin_scalar/rnnoise.dll` (≈4.5 % CPU). |
-| **Memory / disk** | ≈160 MB working set while capturing and rendering. `dist/` is ≈8.1 MB; a full clone is ≈60 MB. No installer — just run the exe. |
+| **CPU** | x64 CPU with **AVX2** (the bundled `dist/rnnoise.dll` is compiled `/arch:AVX2`; RNNoise alone measures ≈2.4 % of one core on a Ryzen 7 8700F). In total the app measured ≈2–4 % of one core on Studio / App Mixer tabs with the full chain, monitor and UI running. Without AVX2, replace `dist/rnnoise.dll` with `third_party/rnnoise/rnnoise-0.2/bin_scalar/rnnoise.dll` (≈4.5 % CPU for RNNoise alone). |
+| **Memory / disk** | ≈155–165 MB private memory (≈190–205 MB working set including shared runtime pages) while capturing and rendering with the monitor on. `dist/` is ≈8.1 MB; a full clone is ≈60 MB. No installer — just run the exe. |
 | **Display** | Any Windows display; WPF window, default ≈1160×896, per-monitor DPI aware. |
 | **Microphone** | A capture device whose shared-mode format is **48,000 Hz and 32-bit float** (stereo or mono; stereo is used if present). Other formats are refused with an explanatory banner. The default config targets `Microphone (PD200X Podcast Microphone)`. |
 | **Virtual cable** | **VB-Audio Virtual Cable** (Pack 46, bundled in `tools/vbcable/pack46/`) installed and its endpoints renamed to the 2-bus layout: `Stream mix` (playback), `nigga mic` (recording), `Nigga X` (spare playback). The `Stream mix` render endpoint must run at **48 kHz, 2 channels** in shared mode (VB-Cable's default). Installing the driver / renaming endpoints requires **administrator rights** once. |
@@ -96,14 +96,16 @@ Copy-Item config.json dist\config.json -Force
 - Monitor: `Headphones (AWPRO H Wired Game)` at 100 %
 - VB-Cable Pack 46 installed, renamed via `tools\setup-own-audio-device.ps1 -Target TwoBus`
 - Easy Audio 0.3.0, ReadyToRun framework-dependent build in `dist/`
+- Latency optimizations verified on this PC: `Stream mix` supports an IAudioClient3 shared period of 128 frames (2.67 ms; default 480 / 10 ms, endpoint buffer 280 frames). Live stats held `queue 5–17 ms · output low-latency 2.7 ms · underruns 0 · overruns 0`; total process CPU ≈2–4 % of one core, private memory ≈155–166 MB.
 
 ---
 
 ## 5. Known constraints
 
 - **48 kHz stereo only.** The engine is fixed at 48 kHz / 2 channels; the mic must be 48 kHz 32-bit float, and `Stream mix` + the monitor must be 48 kHz / 2 ch.
-- **No resampling / format conversion** in the app.
-- **Pitch latency:** SoundTouch adds ≈80–150 ms when pitch shifting is active. At an effective shift of 0 semitones the app bypasses SoundTouch entirely (zero added latency). Turn the Pitch card off for the lowest latency. Typical tuned end-to-end mic path is ≈40–55 ms.
+- **No device format conversion:** the engine processes 48 kHz float only. Inside the output queue a small ±0.04 % drift-compensating resample keeps latency stable; it is not a general sample-rate converter.
+- **Pitch latency:** SoundTouch adds ≈80–150 ms when pitch shifting is active. At an effective shift of 0 semitones the app bypasses SoundTouch entirely (zero added latency). Turn the Pitch card off for the lowest latency. The tuned path now keeps ≈35 ms of buffering inside the app: 10 ms capture block + 10 ms RNNoise frame + ~13 ms drift-controlled queue + 2.67 ms low-latency output period (plus mic/cable hardware delay). On the reference PC `Stream mix` exposes an IAudioClient3 minimum shared period of 128 frames (2.67 ms); the app uses it automatically and reports `output low-latency 2.7 ms` plus the live queue depth in the Live Levels footer.
+- **Virtual cable format:** `Stream mix` must accept 48 kHz stereo float for the low-latency shared stream (`InitializeSharedAudioStream` with the IEEE-float format). If a driver/endpoint does not offer a lower shared period or rejects the float stream, Easy Audio falls back to event-driven NAudio `WasapiOut` (10 ms buffer, queue target 16.7 ms) and reports `output event 10.0 ms`.
 - **AVX2** is required by the bundled `rnnoise.dll`; use the scalar DLL on older CPUs.
 - **No installer / auto-update / tray icon** yet. `"autoStart": true` starts processing when the window opens, not at Windows logon.
 - **Compressor** matches the main controls of LSP's compressor in Easy Effects but is not bit-identical (no upward/sidechain/lookahead modes).

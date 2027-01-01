@@ -2,7 +2,7 @@
   "inputDevice": "Microphone (PD200X Podcast Microphone)",
   "outputDevice": "Stream mix (VB-Audio Virtual Cable)",
   "captureBufferMs": 10,
-  "outputLatencyMs": 20,
+  "outputLatencyMs": 10,
   "preset": "easy",
   "statsIntervalSeconds": 5,
   "autoStart": true,
