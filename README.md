@@ -11,9 +11,13 @@ Microphone (PD200X) ──► RNNoise ──► Pitch (SoundTouch) ──► Com
 It captures your real microphone with WASAPI, runs the same DSP Easy Effects uses, and renders the
 result into a virtual microphone endpoint that Discord, games and other apps can record from.
 
-![Idle](tools/gui-idle.png)
-![Running](tools/gui-running.png)
-![App Mixer](tools/gui-mixer.png)
+## Screenshots (live window capture)
+
+| Studio — running, Easy Effects preset | App Mixer — Spotify routed through mic |
+|---|---|
+| ![Studio tab](docs/screenshots/main.png) | ![App Mixer tab](docs/screenshots/mixer.png) |
+
+Captured from the running `EasyAudio.exe` window: RNNoise → Pitch → Compressor chain active, output `Stream mix (VB-Audio Virtual Cable)`, `Personal mix` headphone monitor at 100 %, and the App Mixer showing Spotify routed through the mic alongside VRChat, Discord and OpenCode.
 
 ---
 
