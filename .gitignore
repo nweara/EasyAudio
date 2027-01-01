@@ -1,0 +1,40 @@
+# Build outputs
+**/bin/
+**/obj/
+dist_old/
+dist_new/
+
+# Reference / unused third-party downloads (binaries needed to build & run are kept)
+third_party/NAudio-src/
+third_party/EarTrumpet-src/
+third_party/werman/
+third_party/**/*.zip
+third_party/**/*.tar.gz
+third_party/**/*.7z
+third_party/rnnoise/rnnoise-0.2/src/rnnoise_data_little.*
+
+# Local logs / temporary files
+tools/*.log
+tools/*.log.*
+tools/*.wav
+tools/shot-config.json
+tools/dist-config-backup.json
+tools/tone-*.txt
+tools/find_attachments.py
+tools/extract_attachments.py
+tools/route_netfx.cs
+tools/route_netfx.exe
+tools/inspect_sonar.py
+
+# Compiler intermediates
+*.obj
+*.pdb
+*.exp
+*.lib
+third_party/rnnoise/rnnoise-0.2/models/
+
+# OS / editor junk
+*.user
+.vs/
+.DS_Store
+Thumbs.db
