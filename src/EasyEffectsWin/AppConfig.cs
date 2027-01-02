@@ -28,6 +28,12 @@ public sealed class AppConfig
     /// <summary>Currently selected effect preset: "easy" or "natural".</summary>
     public string Preset { get; set; } = "easy";
 
+    /// <summary>
+    /// Automatic input gain: brings quiet microphones up (up to +24 dB) so speech sits around -20 dBFS RMS,
+    /// the level voice-chat clients and the effects chain expect. Set false to feed the raw input level in.
+    /// </summary>
+    public bool AutoGain { get; set; } = true;
+
     /// <summary>How often the console status line is printed.</summary>
     public int StatsIntervalSeconds { get; set; } = 5;
 

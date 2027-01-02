@@ -3,6 +3,7 @@
     "outputDevice":  "Stream mix",
     "captureBufferMs":  10,
     "outputLatencyMs":  10,
+    "autoGain":  true,
     "statsIntervalSeconds":  5,
     "effects":  [
                     {

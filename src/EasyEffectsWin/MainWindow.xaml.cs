@@ -1942,9 +1942,10 @@ public partial class MainWindow : Window
         }
 
         var path = s.LowLatencyOutput ? "low-latency" : "event";
+        var gainText = s.AutoGainDb >= 0.05 ? $"auto gain {F(s.AutoGainDb, "+0.0")} dB  ·  " : "";
         var statsText =
-            $"Voice activity {F(s.VadProbability, "0.00")}  Â·  queue {F(s.QueueMs, "0")} ms  Â·  " +
-            $"output {path} {F(s.OutputEnginePeriodMs, "0.0")} ms  Â·  underruns {s.UnderrunFrames}  Â·  overruns {s.OverrunFrames}";
+            $"Voice activity {F(s.VadProbability, "0.00")}  ·  queue {F(s.QueueMs, "0")} ms  ·  " +
+            $"output {path} {F(s.OutputEnginePeriodMs, "0.0")} ms  ·  {gainText}underruns {s.UnderrunFrames}  ·  overruns {s.OverrunFrames}";
         if (!string.Equals(StatsText.Text, statsText, StringComparison.Ordinal))
         {
             StatsText.Text = statsText;

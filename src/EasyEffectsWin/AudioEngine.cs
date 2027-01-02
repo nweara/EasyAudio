@@ -20,6 +20,7 @@ public sealed class AudioStats
     public double QueueMs { get; init; }
     public double OutputEnginePeriodMs { get; init; }
     public bool LowLatencyOutput { get; init; }
+    public double AutoGainDb { get; init; }
 }
 
 /// <summary>
@@ -40,6 +41,8 @@ public sealed class AudioEngine : IDisposable
 
     private CompressorEffect? _compressor;
     private RnNoiseEffect? _rnnoise;
+    private readonly AutoGainStage _autoGain = new();
+    private readonly OutputLimiter _limiter = new();
 
     private MMDeviceEnumerator? _enumerator;
     private MMDevice? _captureDevice;
@@ -195,11 +198,12 @@ public sealed class AudioEngine : IDisposable
                 throw new NotSupportedException("Endpoint does not expose a low-latency shared period.");
             }
 
-            // Queue target 640 frames = 13.3 ms: enough cushion that the renderer's largest request (the endpoint
-            // buffer is ~280 frames) is always available, while the drift-compensating resampler keeps the queue
-            // pinned there. 5.3 ms pre-roll (256 frames) arms the cushion on the first captured block.
+            // Queue target 1440 frames = 30 ms with a matching pre-roll: the cushion absorbs typical scheduling
+            // hiccups (capture stalls of ~25 ms) and the drift-compensating resampler (±0.3 % = ±3000 ppm range)
+            // holds it there. The old 13 ms target ran as low as 4-5 ms and clicked on any hiccup or larger
+            // clock difference.
             var lowLatencyProvider = new OutputBufferProvider(
-                SampleRate, Channels, capacitySeconds: 0.08, leadFrames: 256, targetFrames: 640);
+                SampleRate, Channels, capacitySeconds: 0.25, leadFrames: 1440, targetFrames: 1440);
             lowLatency.Init(lowLatencyProvider);
             _provider = lowLatencyProvider;
             _output = lowLatency;
@@ -212,10 +216,9 @@ public sealed class AudioEngine : IDisposable
             _log($"low-latency render unavailable ({ex.Message}); using event-driven WasapiOut");
             lowLatency?.Dispose();
 
-            // Event-driven WasapiOut reads 480-frame blocks; centre the queue a little higher so a whole read
-            // block is always buffered (target 800 frames = 16.7 ms).
+            // Event-driven WasapiOut reads 480-frame blocks; a 40 ms cushion keeps a whole read block buffered.
             var fallbackProvider = new OutputBufferProvider(
-                SampleRate, Channels, capacitySeconds: 0.1, leadFrames: 256, targetFrames: 800);
+                SampleRate, Channels, capacitySeconds: 0.3, leadFrames: 1920, targetFrames: 1920);
             var fallback = new WasapiOut(_renderDevice, AudioClientShareMode.Shared, true, Math.Max(10, _config.OutputLatencyMs));
             fallback.Init(fallbackProvider);
             _provider = fallbackProvider;
@@ -234,6 +237,8 @@ public sealed class AudioEngine : IDisposable
         _log($"Capture format : {_captureFormat.SampleRate} Hz, {_captureFormat.Channels} ch, {_captureFormat.BitsPerSample}-bit {_captureFormat.Encoding}");
         _log($"Render format  : {renderFormat.SampleRate} Hz, {renderFormat.Channels} ch, {renderFormat.BitsPerSample}-bit {renderFormat.Encoding}");
 
+        _autoGain.Prepare(SampleRate);
+        _limiter.Prepare(SampleRate);
         ResetStats();
         _running = true;
 
@@ -522,9 +527,9 @@ public sealed class AudioEngine : IDisposable
                 $"Monitor device is {format.SampleRate} Hz / {format.Channels} ch; expected {SampleRate} Hz stereo.");
         }
 
-        // Monitor: event-driven output (no polling sleeps), 10 ms engine period. Target 800 frames (16.7 ms) so a
-        // whole 480-frame read is always buffered; the drift-compensating resampler holds that level.
-        var provider = new OutputBufferProvider(SampleRate, Channels, capacitySeconds: 0.15, leadFrames: 480, targetFrames: 800);
+        // Monitor: event-driven output (no polling sleeps), 10 ms engine period. Target/lead 1920 frames (40 ms)
+        // so whole 480-frame read blocks are always buffered and short capture stalls are absorbed.
+        var provider = new OutputBufferProvider(SampleRate, Channels, capacitySeconds: 0.3, leadFrames: 1920, targetFrames: 1920);
         var output = new WasapiOut(selected, AudioClientShareMode.Shared, true, Math.Max(10, _config.OutputLatencyMs));
 
         try
@@ -596,7 +601,13 @@ public sealed class AudioEngine : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        var wasAutoGain = _config.AutoGain;
         _config = config;
+
+        if (wasAutoGain != config.AutoGain)
+        {
+            _autoGain.Reset();
+        }
 
         if (!_running)
         {
@@ -926,10 +937,19 @@ public sealed class AudioEngine : IDisposable
 
         lock (_chainLock)
         {
+            // Level staging: bring quiet microphones up to a healthy speech level before the effects
+            // (RNNoise and the compressor both assume a reasonably hot input), then limit peaks after the chain.
+            if (_config.AutoGain)
+            {
+                _autoGain.Process(_left, _right, frames);
+            }
+
             foreach (var effect in _effects)
             {
                 effect.Process(_left, _right, frames);
             }
+
+            _limiter.Process(_left, _right, frames);
         }
 
         var outSumSq = 0.0;
@@ -1059,6 +1079,7 @@ public sealed class AudioEngine : IDisposable
                 QueueMs = _provider?.BufferedMilliseconds ?? 0.0,
                 OutputEnginePeriodMs = _outputEnginePeriodMs,
                 LowLatencyOutput = _lowLatencyOutput,
+                AutoGainDb = 20.0 * Math.Log10(Math.Max(1e-6, _autoGain.CurrentGain)),
             };
 
             _inSumSq = 0.0;

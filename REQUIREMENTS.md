@@ -69,7 +69,7 @@ Copy-Item config.json dist\config.json -Force
 ```
 
 - Native dependencies are already checked in and copied to `dist/` by the csproj:
-  - `rnnoise.dll` — Xiph RNNoise v0.2 built with MSVC `/arch:AVX2` (`third_party/rnnoise/rnnoise-0.2/bin/rnnoise.dll`).
+  - `rnnoise.dll` — Xiph RNNoise v0.2 built with MSVC `/arch:AVX2` (`third_party/rnnoise/rnnoise-0.2/bin_avx2/rnnoise.dll`).
   - `SoundTouchDLL_x64.dll` — official SoundTouch 2.3.3 x64 DLL (`third_party/soundtouch/v2.3.3/SoundTouchDLL_x64.dll`).
 - Development screenshots can be generated with `EasyAudio.exe --screenshot <png> [--screenshot-running] [--screenshot-mixer]`.
 
@@ -96,16 +96,18 @@ Copy-Item config.json dist\config.json -Force
 - Monitor: `Headphones (AWPRO H Wired Game)` at 100 %
 - VB-Cable Pack 46 installed, renamed via `tools\setup-own-audio-device.ps1 -Target TwoBus`
 - Easy Audio 0.3.0, ReadyToRun framework-dependent build in `dist/`
-- Latency optimizations verified on this PC: `Stream mix` supports an IAudioClient3 shared period of 128 frames (2.67 ms; default 480 / 10 ms, endpoint buffer 280 frames). Live stats held `queue 5–17 ms · output low-latency 2.7 ms · underruns 0 · overruns 0`; total process CPU ≈2–4 % of one core, private memory ≈155–166 MB.
+- Output path verified on this PC: `Stream mix` supports an IAudioClient3 shared period of 128 frames (2.67 ms; default 480 / 10 ms, endpoint buffer 280 frames). Live stats held `queue 24–33 ms · output low-latency 2.7 ms · underruns 0 · overruns 0` (30 ms queue target); total process CPU ≈2–4 % of one core, private memory ≈155–166 MB.
+- Input level staging verified offline on speech at the reference mic's quiet level (−45.5 dBFS RMS): auto gain +20.8 dB brought speech to −22.5 dBFS RMS with peaks at −4.2 dBFS; a muted-mic recording (RMS −66 dBFS) stayed at 0 dB gain and silent.
 
 ---
 
 ## 5. Known constraints
 
 - **48 kHz stereo only.** The engine is fixed at 48 kHz / 2 channels; the mic must be 48 kHz 32-bit float, and `Stream mix` + the monitor must be 48 kHz / 2 ch.
-- **No device format conversion:** the engine processes 48 kHz float only. Inside the output queue a small ±0.04 % drift-compensating resample keeps latency stable; it is not a general sample-rate converter.
-- **Pitch latency:** SoundTouch adds ≈80–150 ms when pitch shifting is active. At an effective shift of 0 semitones the app bypasses SoundTouch entirely (zero added latency). Turn the Pitch card off for the lowest latency. The tuned path now keeps ≈35 ms of buffering inside the app: 10 ms capture block + 10 ms RNNoise frame + ~13 ms drift-controlled queue + 2.67 ms low-latency output period (plus mic/cable hardware delay). On the reference PC `Stream mix` exposes an IAudioClient3 minimum shared period of 128 frames (2.67 ms); the app uses it automatically and reports `output low-latency 2.7 ms` plus the live queue depth in the Live Levels footer.
-- **Virtual cable format:** `Stream mix` must accept 48 kHz stereo float for the low-latency shared stream (`InitializeSharedAudioStream` with the IEEE-float format). If a driver/endpoint does not offer a lower shared period or rejects the float stream, Easy Audio falls back to event-driven NAudio `WasapiOut` (10 ms buffer, queue target 16.7 ms) and reports `output event 10.0 ms`.
+- **No device format conversion:** the engine processes 48 kHz float only. Inside the output queue a small ±0.3 % drift-compensating resample keeps the 30 ms cushion stable; it is not a general sample-rate converter.
+- **Pitch latency:** SoundTouch adds ≈80–150 ms when pitch shifting is active. At an effective shift of 0 semitones the app bypasses SoundTouch entirely (zero added latency). Turn the Pitch card off for the lowest latency. The path keeps ≈53 ms of buffering inside the app: 10 ms capture block + 10 ms RNNoise frame + ~30 ms drift-controlled queue + 2.67 ms low-latency output period (plus mic/cable hardware delay). On the reference PC `Stream mix` exposes an IAudioClient3 minimum shared period of 128 frames (2.67 ms); the app uses it automatically and reports `output low-latency 2.7 ms` plus the live queue depth in the Live Levels footer.
+- **Virtual cable format:** `Stream mix` must accept 48 kHz stereo float for the low-latency shared stream (`InitializeSharedAudioStream` with the IEEE-float format). If a driver/endpoint does not offer a lower shared period or rejects the float stream, Easy Audio falls back to event-driven NAudio `WasapiOut` (10 ms buffer, 40 ms queue target) and reports `output event 10.0 ms`.
+- **Input level:** automatic gain adds up to +24 dB ahead of the effects chain (speech target −20 dBFS RMS) and a −0.5 dBFS peak limiter follows it; disable with `"autoGain": false`.
 - **AVX2** is required by the bundled `rnnoise.dll`; use the scalar DLL on older CPUs.
 - **No installer / auto-update / tray icon** yet. `"autoStart": true` starts processing when the window opens, not at Windows logon.
 - **Compressor** matches the main controls of LSP's compressor in Easy Effects but is not bit-identical (no upward/sidechain/lookahead modes).

@@ -133,27 +133,39 @@ Notes:
   `AUDCLNT_STREAMFLAGS_EVENTCALLBACK` (the render thread sleeps on the engine event instead of polling) and
   runs the render thread at MMCSS "Pro Audio" priority. The endpoint buffer is 280 frames (5.8 ms) instead of
   the old 20 ms polling buffer + 10 ms engine period.
-- **Drift-controlled, bounded queue.** `OutputBufferProvider.cs` holds the queue at a 13.3 ms target
-  (640 frames, observed 5–17 ms) and compensates for the microphone/virtual-cable clock difference with a
-  smooth resampler (±0.04 % speed = under 0.7 cent of pitch) instead of letting latency creep upward. The
-  old queue had a 1 s capacity and no drift control. A 5.3 ms pre-roll (256 frames) builds the cushion when
-  the first captured block arrives.
+- **Drift-controlled queue with a click-free safety cushion.** `OutputBufferProvider.cs` holds the queue
+  at a 30 ms target (1440 frames, observed ~24–38 ms) and compensates for microphone/virtual-cable clock
+  differences with a smooth resampler (±0.3 % = about ±5 cents, driven by a 150 ms smoothed occupancy so the
+  10 ms capture sawtooth never wobbles the pitch). A matching 30 ms pre-roll builds the cushion before audio
+  starts. If the capture thread ever stalls long enough to drain the queue, the output fades out and back in
+  over 2 ms and re-arms the pre-roll — no click, and the cushion rebuilds immediately. (The first low-latency
+  pass used a 13.3 ms target that could dip to 4–5 ms and clicked on any hiccup or larger clock difference.)
+- **Automatic gain + output limiter (`Dsp/LevelControl.cs`).** Quiet microphones are brought up by up to
+  +24 dB so speech RMS lands near −20 dBFS — the level effects chains and voice-chat clients (Discord's
+  voice detection / noise suppression) expect. Speech must hold ~40 ms above the tracked room-noise floor
+  (+14 dB, minimum −50 dBFS) before the gain reacts, so muted mics, silence and stray blips are left
+  untouched; gain rises gently (500 ms) and drops promptly (60 ms). A stereo-linked peak limiter at −0.5 dBFS
+  (instant attack, 120 ms release) after the effect chain catches any peaks the boost creates. Disable with
+  `"autoGain": false` in `config.json`.
 - **Fallback / monitor:** if an endpoint does not offer low-latency shared mode, the app falls back to
-  NAudio's event-driven `WasapiOut` (`useEventSync: true`, 10 ms buffer, queue target 16.7 ms) — no polling
-  sleeps there either. Personal mix uses event-driven output at a 10 ms period with the same drift control.
+  NAudio's event-driven `WasapiOut` (`useEventSync: true`, 10 ms buffer, 40 ms queue target) — no polling
+  sleeps there either. Personal mix uses event-driven output at a 10 ms period with the same drift control
+  (40 ms target).
 - **DSP side:** event-driven WASAPI capture (`captureBufferMs` 10), RNNoise's 10 ms framing, zero-latency
   Pitch bypass at zero shift, unity-gain fast paths in RNNoise/Compressor and a skip of the compressor's
   per-sample `log10`/`pow` below the knee.
 - **Live stats:** the Live Levels card reports `queue <ms>`, `output low-latency <period> ms` (or
-  `event 10.0 ms`), `underruns` and `overruns` every 100 ms, so the actual queueing latency is visible.
+  `event 10.0 ms`), `auto gain +<dB>` while the automatic gain is boosting, `underruns` and `overruns`
+  every 100 ms, so the actual queueing latency and gain are visible.
 - **Lightweight UI:** 10 Hz meters (1 Hz while minimised) driven by `RenderTransform` instead of layout
   changes; App Mixer endpoint names are cached (reading `MMDevice.FriendlyName` costs ~35 ms per endpoint, so
   the old 2 s scan spent ~350 ms each time); scans run every 2 s only while the App Mixer tab is visible or
   when a routed app's process ids need refreshing. Result on this PC: total process CPU with the mic chain
   running is **≈2–4 % of one core** on both tabs (was **≈17–24 %** on the App Mixer tab before these changes).
-- **Typical buffering inside the app is now ≈35 ms** (10 ms capture block + 10 ms RNNoise framing + ~13 ms
-  queue + 2.7 ms output period), down from ≈55+ ms with an unbounded queue that grew with clock drift.
-  Actively shifting pitch still adds ≈80–150 ms of SoundTouch buffering.
+- **Typical buffering inside the app is ≈53 ms** (10 ms capture block + 10 ms RNNoise framing + ~30 ms
+  queue + 2.7 ms output period). The earlier 13.3 ms queue measured lower but was fragile; the 30 ms cushion
+  absorbs ~25 ms capture stalls with zero underruns. Actively shifting pitch still adds ≈80–150 ms of
+  SoundTouch buffering.
 - ReadyToRun-published build, `System.GC.ConserveMemory=5`; private memory ≈155–165 MB (~190–205 MB working
   set including shared runtime pages) while running with the monitor enabled.
 
@@ -189,9 +201,13 @@ Live checks:
 - **Loopback end-to-end:** a test tone routed via `Route through mic` (process loopback) was measured on
   `Stream mix` and at the `nigga mic` capture side (tap RMS ≈0.021, capture RMS ≈0.021, `Stream mix` peak
   ≈0.032) — confirming the full round trip into the recording endpoint games use.
-- **Running state:** capture `PD200X` → RNNoise → Pitch → Compressor → `Stream mix`. Live stats on the
-  updated build read `queue 5–17 ms · output low-latency 2.7 ms · underruns 0 · overruns 0` across minutes of
-  continuous processing; the drift controller kept the queue inside the 5–17 ms band (target 13.3 ms).
+- **Running state:** capture `PD200X` → auto gain → RNNoise → Pitch → Compressor → limiter → `Stream mix`.
+  Live stats on the updated build read `queue 24–33 ms · output low-latency 2.7 ms · underruns 0 · overruns 0`;
+  the drift controller held the queue around its 30 ms target.
+- **Auto gain / limiter (offline synthetic speech, TTS at the author's mic level):** quiet speech at
+  −45.5 dBFS RMS → auto gain +20.8 dB → speech output −22.5 dBFS RMS, peaks capped at −4.2 dBFS, speech/noise
+  ratio still ~30 dB after RNNoise. A muted-mic recording (RMS −66 dBFS with stray blips) → auto gain stays
+  at 0 dB and the output stays silent (−89 dBFS), so silence is never pumped up.
 - **Low-latency output probe:** `Stream mix` reported `IAudioClient3` shared periods of default 480 frames
   (10 ms), fundamental 1, minimum 128 frames (2.67 ms), maximum 480; period-128 `InitializeSharedAudioStream`
   with `EVENTCALLBACK` succeeded, with a 280-frame (5.8 ms) endpoint buffer.
@@ -228,6 +244,7 @@ app starts with defaults.
 | `captureBufferMs` | `10` | WASAPI capture buffer hint (minimum clamp 5 ms) |
 | `outputLatencyMs` | `10` | Latency hint for the fallback WasapiOut path and Personal mix monitor; the `Stream mix` low-latency path uses the endpoint's minimum period automatically |
 | `preset` | `"easy"` | Active preset id (`easy` or `natural`) |
+| `autoGain` | `true` | Automatic input gain (up to +24 dB, speech target −20 dBFS RMS) before the effect chain |
 | `autoStart` | `false` | Start processing when the window opens |
 | `monitorEnabled` | `false` | Personal mix monitor on/off |
 | `monitorDevice` | `""` | Monitor playback device name (physical device) |
@@ -266,11 +283,10 @@ EasyAudio/
 │  ├─ AudioSessionScanner.cs       Per-app WASAPI render session enumeration
 │  ├─ Presets.cs                   Easy Effects / Natural Voice presets
 │  ├─ Theme.xaml, Assets/          Dark theme + icon/background art
-│  └─ Dsp/                         RnNoiseEffect, SoundTouchPitchEffect, CompressorEffect, helpers
+│  └─ Dsp/                         RnNoiseEffect, SoundTouchPitchEffect, CompressorEffect, LevelControl, helpers
 ├─ third_party/
 │  ├─ rnnoise/rnnoise-0.2/         Xiph RNNoise v0.2 source + model data
-│  │  ├─ bin/rnnoise.dll           Bundled AVX2 build (used by the app)
-│  │  ├─ bin_avx2/rnnoise.dll      AVX2 build copy
+│  │  ├─ bin_avx2/rnnoise.dll      Bundled AVX2 build (copied to dist by the csproj)
 │  │  └─ bin_scalar/rnnoise.dll    Scalar fallback for CPUs without AVX2
 │  └─ soundtouch/v2.3.3/           SoundTouch 2.3.3 DLL, header, C# wrapper
 └─ tools/
@@ -297,8 +313,8 @@ Copy-Item config.json dist\config.json -Force
 Native dependencies (checked in, copied to `dist/` by the csproj):
 
 - **`rnnoise.dll`** — MSVC build from Xiph RNNoise v0.2 sources in `third_party/rnnoise/rnnoise-0.2`
-  (`/arch:AVX2`; `/DWIN32 /DRNNOISE_BUILD /DDLL_EXPORT`). Copy `bin_scalar\rnnoise.dll` over it for CPUs
-  without AVX2.
+  (`/arch:AVX2`; `/DWIN32 /DRNNOISE_BUILD /DDLL_EXPORT`), taken from `bin_avx2\rnnoise.dll`. Copy
+  `bin_scalar\rnnoise.dll` over `dist\rnnoise.dll` for CPUs without AVX2.
 - **`SoundTouchDLL_x64.dll`** — official x64 binary from SoundTouch 2.3.3, unmodified.
 
 ---
